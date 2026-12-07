@@ -1,16 +1,1058 @@
 import {createClient} from 'https://esm.sh/@supabase/supabase-js@2.49.4';
-const db=createClient('https://srzinnbklbrydsyjxlzv.supabase.co','sb_publishable_x7yAOVF0pcxDDKD_kCWjtw_sQjgcAbZ');
+import {supabaseConfig} from './config.js';
+const {url, publishableKey} = supabaseConfig;
+const openingUrl = new URL(window.location.href);
+const db = url && publishableKey ? createClient(url, publishableKey) : null;
 const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t, el=(tag,text)=>{const x=document.createElement(tag);if(text!==undefined)x.textContent=text;return x}, money=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});let user,profile;
-const defs={galpoes:['Galpões','nome','comprimento:n','largura:n','capacidade:n'],lotes:['Lotes','galpao_id:n','identificacao','raca','quantidade_inicial:n','data_aquisicao:d','custo_por_ave:n','linha'],producao:['Produção','lote_id:n','data:d','ovos_coletados:n','ovos_descartados:n','ovos_premium:n','racao_consumida_kg:n','observacoes'],mortalidade:['Mortalidade','lote_id:n','data:d','quantidade:n','motivo'],clientes:['Clientes','nome','telefone','email','endereco','cidade','categoria'],produtos:['Produtos','nome','linha','ovos_por_embalagem:n','preco:n'],vendas:['Vendas','cliente_id:n','produto_id:n','quantidade:n','preco_unitario:n','data_entrega:d'],estoque:['Estoque','produto_id:n','tipo','quantidade:n','observacoes'],racao:['Ração','tipo_racao','movimentacao','quantidade_kg:n','custo_kg:n','galpao_id:n'],comissoes:['Comissões','venda_id:n','vendedor_id','percentual:n','valor:n'],despesas:['Despesas','categoria','descricao','valor:n','vencimento:d'],recebimentos:['Recebimentos','venda_id:n','valor:n','forma_pagamento'],funcionarios:['Funcionários','nome','cargo','salario:n','encargos:n'],investimentos:['Investimentos','descricao','categoria','valor:n'],auditoria:['Auditoria']};
-const access={comercial:['clientes','produtos','vendas','estoque','comissoes'],producao:['galpoes','producao','mortalidade','produtos','estoque'],logistica:['produtos','estoque'],financeiro:[]};const writable={comercial:['clientes','vendas'],producao:['producao','mortalidade']};
-async function start(){const {data}=await db.auth.getUser();user=data.user;if(!user)return;const r=await db.from('perfis').select('nome,perfil,ativo').eq('id',user.id).single();if(r.error||!r.data?.ativo){msg('Perfil não autorizado. Solicite cadastro ao administrador.');await db.auth.signOut();return}profile=r.data;$('login').hidden=true;$('app').hidden=false;$('logout').hidden=false;$('who').textContent=profile.nome+' | '+profile.perfil;const admin=profile.perfil==='administrador';$('nav').replaceChildren();for(const key of [...(admin?['painel','configuracoes','simulador',...Object.keys(defs)]:access[profile.perfil]||[])]){const b=el('button',defs[key]?.[0]||({painel:'Visão geral',simulador:'Simulador financeiro',configuracoes:'Configurações administrativas'}[key]||key));b.dataset.module=key;b.onclick=()=>show(key);$('nav').append(b)}await loadCompany();if(admin)show('painel');else $('view').textContent='Selecione um módulo.';}
-$('auth').onsubmit=async e=>{e.preventDefault();msg('');const f=new FormData(e.target);const r=await db.auth.signInWithPassword({email:f.get('email'),password:f.get('password')});if(r.error)msg(r.error.message);else {e.target.reset();start()}};$('logout').onclick=async()=>{await db.auth.signOut();location.reload()};
-async function show(key){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.module===key));msg('');const v=$('view');v.replaceChildren(el('h2',defs[key]?.[0]||({painel:'Visão geral',simulador:'Simulador financeiro',configuracoes:'Configurações administrativas'}[key]||key)));if(key==='configuracoes')return settings(v);if(key==='simulador')return simulator(v);if(key==='painel')return dashboard(v);const admin=profile.perfil==='administrador';if(!admin&&!(access[profile.perfil]||[]).includes(key))return;const r=await db.from(key).select('*').limit(500);if(r.error){msg(r.error.message);return}const rows=r.data||[];if(key!=='auditoria'&&(admin||(writable[profile.perfil]||[]).includes(key))){const f=el('form');f.className='grid';for(const spec of defs[key].slice(1)){const [name,type]=spec.split(':');const l=el('label',name.replaceAll('_',' '));const i=el('input');i.name=name;i.type=type==='n'?'number':type==='d'?'date':'text';if(type==='n')i.step='any';l.append(i);f.append(l)}f.append(el('button','Registrar'));f.onsubmit=async e=>{e.preventDefault();const data={};for(const [k,val] of new FormData(f))if(val!=='')data[k]=f.elements[k].type==='number'?Number(val):val;const res=await db.from(key).insert(data);if(res.error)msg(res.error.message);else show(key)};v.append(f)}if(!rows.length){v.append(el('p','Nenhum registro.'));return}const editable=admin&&['galpoes','lotes','clientes','produtos','funcionarios'].includes(key);const cols=Object.keys(rows[0]),wrap=el('div');wrap.className='scroll';const t=el('table'),h=el('tr');cols.forEach(c=>h.append(el('th',c)));if(editable)h.append(el('th','Ações'));t.append(h);for(const row of rows){const tr=el('tr');cols.forEach(c=>tr.append(el('td',typeof row[c]==='object'?JSON.stringify(row[c]):String(row[c]??''))));if(editable){const td=el('td'),b=el('button','Editar');b.onclick=()=>editRecord(key,row,v);td.append(b);tr.append(td)}t.append(tr)}wrap.append(t);v.append(wrap);const b=el('button','Exportar CSV');b.onclick=()=>{const csv=[cols,...rows.map(r=>cols.map(c=>r[c]))].map(r=>r.map(x=>'"'+String(x??'').replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"').join(';')).join('\n');const a=el('a');a.href=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv'}));a.download=key+'.csv';a.click();URL.revokeObjectURL(a.href)};v.append(b)}
+let sessionReloading = false;
+const defs={galpoes:['Galpões','nome','comprimento:n','largura:n','capacidade:n'],lotes:['Lotes','galpao_id:n','identificacao','raca','quantidade_inicial:n','data_aquisicao:d','data_nascimento:d','custo_por_ave:n','linha'],producao:['Produção','lote_id:n','data:d','ovos_coletados:n','ovos_descartados:n','ovos_premium:n','racao_consumida_kg:n','observacoes'],mortalidade:['Mortalidade','lote_id:n','data:d','quantidade:n','motivo'],clientes:['Clientes','nome','documento','telefone','email','endereco','cidade','categoria'],produtos:['Produtos','nome','linha','ovos_por_embalagem:n','preco:n','preco_minimo:n'],vendas:['Vendas','cliente_id:n','produto_id:n','quantidade:n','preco_unitario:n','data_entrega:d','desconto_motivo'],estoque:['Estoque','produto_id:n','tipo','quantidade:n','observacoes'],racao:['Ração','tipo_racao','movimentacao','quantidade_kg:n','custo_kg:n','galpao_id:n'],comissoes:['Comissões','venda_id:n','vendedor_id','percentual:n','valor:n'],despesas:['Despesas','categoria','descricao','valor:n','vencimento:d'],recebimentos:['Recebimentos','venda_id:n','valor:n','forma_pagamento','confirmado'],funcionarios:['Funcionários','nome','cargo','salario:n','encargos:n'],investimentos:['Investimentos','descricao','categoria','valor:n'],perfis:['Equipe e comissões','nome','perfil','comissao_percentual:n'],auditoria:['Auditoria']};
+const access={comercial:['clientes','produtos','vendas','estoque','comissoes'],producao:['galpoes','lotes','producao','mortalidade','produtos','estoque'],logistica:['produtos','estoque'],financeiro:[],gerente:['vendas']};const writable={comercial:['clientes','vendas'],producao:['producao','mortalidade']};
+async function start() {
+  const { data } = await db.auth.getUser();
+  user = data.user;
+  if (!user) return;
+
+  const result = await db.from('perfis').select('nome,perfil,ativo').eq('id', user.id).single();
+  if (result.error || !result.data?.ativo) {
+    // Não há painel a recarregar nesta aba após encerrar uma sessão recusada.
+    user = null;
+    profile = null;
+    $('login').append($('msg'));
+    msg(result.data?.ativo === false
+      ? 'Acesso desativado. Fale com o administrador para reativar sua conta.'
+      : 'Perfil não autorizado. Fale com o administrador.');
+    await db.auth.signOut();
+    return false;
+  }
+
+  profile = result.data;
+  $('app').after($('msg'));
+  msg('');
+  $('login').hidden = true;
+  $('app').hidden = false;
+  $('logout').hidden = false;
+  $('who').textContent = profile.nome + ' | ' + profile.perfil;
+  const admin = profile.perfil === 'administrador';
+  const modules = admin
+    ? ['painel', 'configuracoes', 'simulador', ...Object.keys(defs)]
+    : access[profile.perfil] || [];
+  const moduleLabels = {
+    painel: 'Visão geral',
+    configuracoes: 'Configurações administrativas',
+    simulador: 'Simulador financeiro'
+  };
+  $('nav').replaceChildren();
+  for (const key of modules) {
+    const label = profile.perfil === 'gerente' && key === 'vendas'
+      ? 'Autorizações de desconto' : defs[key]?.[0] || moduleLabels[key];
+    const button = el('button', label);
+    button.dataset.module = key;
+    button.onclick = () => show(key);
+    $('nav').append(button);
+  }
+  await loadCompany();
+  if (admin) show('painel');
+  else $('view').textContent = 'Selecione um módulo.';
+}
+
+$('auth').onsubmit = async event => {
+  event.preventDefault();
+  if (!db) return;
+  msg('');
+  const form = event.target;
+  const submit = form.querySelector('button');
+  submit.disabled = true;
+  try {
+    const data = new FormData(form);
+    const result = await db.auth.signInWithPassword({
+      email: data.get('email'), password: data.get('password')
+    });
+    if (result.error) {
+      msg(result.error.message);
+      return;
+    }
+    form.reset();
+    await start();
+  } catch (error) {
+    msg(error.message);
+  } finally {
+    submit.disabled = false;
+  }
+};
+$('logout').onclick = async () => {
+  const { error } = await db.auth.signOut();
+  if (error) {
+    msg('Não foi possível encerrar a sessão. Tente novamente.');
+  } else if (!sessionReloading) {
+    window.location.reload();
+  }
+};
+const relatedFields = {
+  galpao_id: ['galpoes', 'nome'],
+  lote_id: ['lotes', 'identificacao'],
+  cliente_id: ['clientes', 'nome'],
+  produto_id: ['produtos', 'nome'],
+  venda_id: ['vendas', 'id']
+};
+
+const labels = {
+  galpao_id: 'Galpão', lote_id: 'Lote', cliente_id: 'Cliente', produto_id: 'Produto',
+  venda_id: 'Venda', preco: 'Preço por embalagem (R$)', preco_minimo: 'Preço mínimo por embalagem (R$)',
+  preco_unitario: 'Preço por embalagem (R$)', preco_tabela: 'Preço de tabela na venda',
+  preco_minimo_aplicado: 'Preço mínimo na venda', desconto_motivo: 'Motivo do desconto',
+  desconto_decisao: 'Decisão do desconto', desconto_autorizado_por: 'Responsável pela decisão',
+  desconto_autorizado_em: 'Data da decisão', desconto_cargo: 'Cargo na decisão',
+  ovos_por_embalagem: 'Ovos por embalagem', data_entrega: 'Data de entrega',
+  ovos_premium: 'Ovos Caipira', ovos_coletados: 'Ovos coletados',
+  ovos_descartados: 'Ovos descartados', quantidade_atual: 'Aves atuais',
+  mortalidade_aprovada: 'Perdas aprovadas', quantidade_inicial: 'Aves iniciais',
+  linha_movimentada: 'Linha movimentada', ovos_movimentados: 'Ovos movimentados',
+  integrado_3_2: 'Integrado ao saldo', cancelamento_motivo: 'Motivo do cancelamento',
+  vendedor_id: 'Vendedor', usuario_id: 'Registrado por', registrado_por: 'Registrado por',
+  administrador_id: 'Administrador'
+};
+
+const wholeFields = new Set([
+  'capacidade', 'quantidade_inicial', 'ovos_por_embalagem', 'ovos_coletados',
+  'ovos_descartados', 'ovos_premium', 'quantidade'
+]);
+
+const modulesWithPeople = new Set(['estoque', 'mortalidade', 'producao', 'clientes', 'comissoes', 'vendas', 'auditoria']);
+const personFields = new Set(['usuario_id', 'cliente_id', 'vendedor_id', 'desconto_autorizado_por', 'registrado_por', 'administrador_id']);
+const personRecords = new Set(['perfis', 'clientes', 'funcionarios']);
+
+function fieldLabel(key, name) {
+  if (name === 'quantidade' && ['vendas', 'estoque'].includes(key)) return 'Quantidade de embalagens';
+  if (name === 'quantidade' && key === 'mortalidade') return 'Aves perdidas';
+  return labels[name] || name.replaceAll('_', ' ');
+}
+
+function lineLabel(value) {
+  const key = String(value ?? '').trim().toLowerCase();
+  if (['tradicional', 'reserva', 'cage free', 'reserva cage free'].includes(key)) return 'Reserva Cage Free';
+  if (['premium', 'caipira'].includes(key)) return 'Caipira';
+  return value ?? '';
+}
+
+function today() {
+  return new Intl.DateTimeFormat('sv-SE', {timeZone: 'America/Sao_Paulo'}).format(new Date());
+}
+
+function addOption(select, value, label) {
+  const option = el('option', label);
+  option.value = String(value);
+  select.append(option);
+}
+
+function moduleInput(key, name, type, options) {
+  const choice = name === 'linha' ? [
+    ['tradicional', 'Reserva Cage Free'], ['premium', 'Caipira']
+  ] : name === 'tipo' && key === 'estoque' ? [
+    ['entrada', 'Entrada'], ['saida', 'Saída'], ['perda', 'Perda']
+  ] : name === 'confirmado' ? [
+    ['false', 'Pendente'], ['true', 'Confirmado']
+  ] : null;
+  const input = el(options || choice ? 'select' : 'input');
+  input.name = name;
+  if (options) {
+    addOption(input, '', 'Selecione');
+    for (const item of options) {
+      const label = item[relatedFields[name][1]];
+      addOption(input, item.id, String(label ?? item.id));
+    }
+    input.required = true;
+  } else if (choice) {
+    for (const [value, label] of choice) addOption(input, value, label);
+  } else {
+    input.type = type === 'n' ? 'number' : type === 'd' ? 'date' : 'text';
+    if (type === 'd') input.value = today();
+    if (type === 'n') {
+      input.step = wholeFields.has(name) ? '1' : ['preco', 'preco_minimo', 'preco_unitario', 'valor'].includes(name) ? '0.01' : 'any';
+      input.min = name === 'quantidade' || name === 'ovos_por_embalagem' ? '1' : '0';
+    }
+    input.required = ['nome', 'identificacao', 'quantidade', 'preco', 'preco_unitario', 'ovos_por_embalagem', 'ovos_coletados', 'quantidade_inicial'].includes(name)
+      || (key === 'estoque' && name === 'observacoes');
+  }
+  return input;
+}
+
+async function referenceChoices(key, fields = defs[key].slice(1).map(spec => spec.split(':')[0])) {
+  const specs = fields.filter(name => relatedFields[name]);
+  const entries = await Promise.all(specs.map(async name => {
+    const [table, label] = relatedFields[name];
+    const columns = name === 'produto_id' ? 'id,nome,linha,preco,preco_minimo,ovos_por_embalagem' : label === 'id' ? 'id' : 'id,' + label;
+    const result = [];
+    for (let start = 0;; start += 500) {
+      let query = db.from(table).select(columns);
+      if (['lotes', 'clientes', 'produtos', 'galpoes'].includes(table)) query = query.eq('ativo', true);
+      const page = await query.order(label).order('id').range(start, start + 499);
+      if (page.error) throw new Error(page.error.message);
+      result.push(...page.data);
+      if (page.data.length < 500) break;
+    }
+    return [name, result];
+  }));
+  return Object.fromEntries(entries);
+}
+
+function salePriceFeedback(form, products) {
+  const product = products.find(row => String(row.id) === form.elements.produto_id.value);
+  const hint = form.querySelector('.price-note');
+  form.elements.desconto_motivo.required = false;
+  if (!product) {
+    hint.textContent = 'Selecione um produto para ver o preço de tabela e o mínimo.';
+    return;
+  }
+  const official = Number(product.preco);
+  const minimum = Number(product.preco_minimo ?? Math.max(0, official - 0.05 * product.ovos_por_embalagem));
+  const offered = form.elements.preco_unitario.valueAsNumber;
+  const exceptional = offered < minimum - 1e-8 || offered < official * 0.90 - 1e-8;
+  form.elements.desconto_motivo.required = exceptional;
+  hint.textContent = 'Tabela ' + money(official) + ' · mínimo ' + money(minimum) + ' por embalagem.'
+    + (exceptional ? ' O valor proposto exige autorização antes da aprovação da venda.' : '');
+}
+
+function registerForm(key, options) {
+  const form = el('form');
+  form.className = 'grid';
+  for (const spec of defs[key].slice(1)) {
+    const [name, type] = spec.split(':');
+    const label = el('label', fieldLabel(key, name));
+    label.append(moduleInput(key, name, type, options[name]));
+    form.append(label);
+  }
+  if (key === 'produtos') {
+    let lastSuggestion = '';
+    const suggestPrice = () => {
+      const units = form.elements.ovos_por_embalagem.valueAsNumber;
+      if (!(units > 0)) return;
+      const price = form.elements.preco;
+      const unitPrice = form.elements.linha.value === 'premium' ? 1.20 : 1;
+      if (price.value === '' || Number(price.value) === Number(lastSuggestion)) {
+        lastSuggestion = (units * unitPrice).toFixed(2);
+        price.value = lastSuggestion;
+      }
+    };
+    form.elements.linha.onchange = suggestPrice;
+    form.elements.ovos_por_embalagem.oninput = suggestPrice;
+  }
+  if (key === 'vendas') {
+    const hint = el('p');
+    hint.className = 'note price-note';
+    form.append(hint);
+    form.elements.produto_id.onchange = () => {
+      const selected = options.produto_id.find(row => String(row.id) === form.elements.produto_id.value);
+      form.elements.preco_unitario.value = selected?.preco ?? '';
+      salePriceFeedback(form, options.produto_id);
+    };
+    form.elements.preco_unitario.oninput = () => salePriceFeedback(form, options.produto_id);
+    salePriceFeedback(form, options.produto_id);
+  }
+  const submit = el('button', 'Registrar');
+  form.append(submit);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const data = {};
+    for (const [name, value] of new FormData(form)) {
+      if (value === '') continue;
+      const input = form.elements[name];
+      data[name] = name === 'confirmado' ? value === 'true'
+        : relatedFields[name] ? value : input.type === 'number' ? Number(value) : value;
+    }
+    if (key === 'vendas') {
+      data.vendedor_id = user.id;
+      data.status = 'pendente';
+      data.pagamento = 'pendente';
+    }
+    if (key === 'producao' && (data.ovos_descartados || 0) + (data.ovos_premium || 0) > data.ovos_coletados) {
+      msg('A soma de descartes e ovos Caipira não pode superar a coleta.');
+      return;
+    }
+    submit.disabled = true;
+    await completeAction(key, () => db.from(key).insert(data), 'Registro salvo.');
+    submit.disabled = false;
+  };
+  return form;
+}
+
+async function completeAction(key, action, feedback) {
+  msg('');
+  try {
+    const result = await action();
+    if (result.error) {
+      const accessDenied = result.error.code === '42501'
+        || /row-level security policy/i.test(result.error.message);
+      const message = accessDenied
+        ? (key === 'estoque'
+          ? 'A movimentação não foi salva. Entre como administrador e tente novamente.'
+          : 'Seu perfil não tem permissão para concluir esta ação.')
+        : result.error.message;
+      throw new Error(message);
+    }
+    if (selectedModule === key) {
+      await show(key);
+      if (selectedModule === key) msg(feedback);
+    }
+  } catch (error) {
+    msg(error.message);
+  }
+}
+
+function rowActions(key, row, container) {
+  const admin = profile.perfil === 'administrador';
+  const manager = profile.perfil === 'gerente';
+  const add = (label, action) => {
+    const button = el('button', label);
+    button.onclick = async () => {
+      button.disabled = true;
+      try { await action(); } finally { button.disabled = false; }
+    };
+    container.append(button);
+  };
+  const update = (data, where) => {
+    let query = db.from(key).update(data).eq('id', row.id);
+    if (where) query = query.eq(...where);
+    if (key === 'vendas' && data.status === 'aprovado') {
+      query = query.eq('preco_unitario', row.preco_unitario).eq('quantidade', row.quantidade).eq('produto_id', row.produto_id);
+    }
+    return query.select('id').single();
+  };
+  const decide = async authorize => {
+    const justification = window.prompt(authorize ? 'Justificativa da autorização' : 'Motivo da recusa');
+    if (justification === null) return;
+    await completeAction(key, () => db.rpc('ninho_decidir_desconto', {
+      p_venda_id: row.id, p_autorizar: authorize, p_justificativa: justification
+    }), 'Decisão registrada.');
+  };
+
+  if (key === 'vendas' && row.status === 'pendente') {
+    const exceptional = row.preco_tabela !== null && (
+      Number(row.preco_unitario) < Number(row.preco_minimo_aplicado) - 1e-8 ||
+      Number(row.preco_unitario) < Number(row.preco_tabela) * 0.90 - 1e-8
+    );
+    const adminOnly = Number(row.preco_unitario) < Number(row.preco_tabela) * 0.90 - 1e-8;
+    if (exceptional && !row.desconto_decisao && (admin || manager && !adminOnly)) {
+      add('Autorizar desconto', () => decide(true));
+      add('Recusar desconto', () => decide(false));
+    }
+    if (admin || canEditOwnOrder(row)) add('Editar condições', () => editRecord(key, row));
+    if (admin && (!exceptional || row.desconto_decisao === 'autorizado')) {
+      add('Aprovar venda', async () => {
+        if (confirm('Aprovar a venda e baixar os ovos do estoque?')) {
+          await completeAction(key, () => update({status: 'aprovado'}, ['status', 'pendente']), 'Venda aprovada. Estoque atualizado.');
+        }
+      });
+    }
+  }
+  if (!admin) return;
+  if (key === 'vendas' && row.status === 'aprovado') {
+    add('Registrar entrega', async () => {
+      if (confirm('Confirmar a entrega desta venda?')) {
+        await completeAction(key, () => update({status: 'entregue', data_entrega: today()}, ['status', 'aprovado']), 'Entrega registrada.');
+      }
+    });
+  }
+  if (key === 'vendas' && ['pendente', 'aprovado'].includes(row.status)) {
+    add('Cancelar venda', async () => {
+      const reason = window.prompt('Motivo do cancelamento');
+      if (reason === null) return;
+      const returned = row.status === 'aprovado' && confirm('Confirma que os ovos já retornaram fisicamente ao estoque?');
+      if (row.status === 'aprovado' && !returned) return;
+      await completeAction(key, () => db.rpc('ninho_cancelar_venda', {
+        p_venda_id: row.id, p_motivo: reason, p_devolvido: returned
+      }), 'Venda cancelada.');
+    });
+  }
+  if (key === 'mortalidade' && (!row.aprovado || !row.motivo?.trim())) {
+    add(row.motivo?.trim() ? 'Editar motivo' : 'Informar motivo', async () => {
+      const reason = window.prompt('Motivo da mortalidade', row.motivo ?? '');
+      if (reason === null) return;
+      const motive = reason.trim();
+      if (!motive) {
+        msg('Informe o motivo antes de salvar.');
+        return;
+      }
+      let query = db.from(key).update({motivo: motive})
+        .eq('id', row.id).eq('aprovado', row.aprovado);
+      query = row.motivo === null ? query.is('motivo', null) : query.eq('motivo', row.motivo);
+      await completeAction(key, () => query.select('id').single(), 'Motivo registrado.');
+    });
+  }
+  if (['mortalidade', 'producao'].includes(key) && !row.aprovado) {
+    add('Aprovar lançamento', async () => {
+      if (confirm('Aprovar este lançamento?')) {
+        await completeAction(key, () => update({aprovado: true}, ['aprovado', false]), 'Lançamento aprovado.');
+      }
+    });
+  }
+  if (key === 'perfis') {
+    if (row.ativo) add('Redefinir senha', () => resetTeamPassword(row));
+    if (String(row.id) !== String(user.id)) {
+      const label = row.ativo ? 'Desativar acesso' : 'Reativar acesso';
+      add(label, async () => {
+        if (!confirm(label + ' de ' + row.nome + '?')) return;
+        await completeAction(key, () => update({ativo: !row.ativo}, ['ativo', row.ativo]),
+          row.ativo ? 'Acesso desativado.' : 'Acesso reativado.');
+      });
+    }
+  }
+  if (key === 'recebimentos' && !row.confirmado) {
+    add('Confirmar recebimento', async () => {
+      if (confirm('Confirmar o valor recebido?')) {
+        await completeAction(key, () => update({confirmado: true}, ['confirmado', false]), 'Recebimento confirmado.');
+      }
+    });
+  }
+  if (key === 'comissoes' && ['prevista', 'liberada'].includes(row.status) &&
+      Number(row.valor_liberado) > Number(row.valor_pago)) {
+    add('Registrar pagamento', () => commissionPayment(row));
+  }
+  if (editableRecords.has(key)) add('Editar', () => editRecord(key, row));
+}
+
+function commissionPayment(row) {
+  const dialog = el('dialog');
+  const form = el('form');
+  form.className = 'grid';
+  const available = (Number(row.valor_liberado) - Number(row.valor_pago)).toFixed(2);
+  const title = el('h2', 'Pagamento da comissão #' + row.id);
+  const status = el('p');
+  status.className = 'editmsg';
+  status.setAttribute('role', 'status');
+  const fields = [
+    ['valor', 'Valor pago (R$)', 'number'],
+    ['forma', 'Forma de pagamento', 'text'],
+    ['observacao', 'Observação', 'text']
+  ];
+  for (const [name, text, type] of fields) {
+    const label = el('label', text);
+    const input = el('input');
+    input.name = name;
+    input.type = type;
+    input.required = name !== 'observacao';
+    if (name === 'valor') {
+      input.min = '0.01';
+      input.max = available;
+      input.step = '0.01';
+      input.value = available;
+    }
+    label.append(input);
+    form.append(label);
+  }
+  const submit = el('button', 'Salvar pagamento');
+  const cancel = el('button', 'Cancelar');
+  cancel.type = 'button';
+  cancel.onclick = () => dialog.close();
+  form.append(cancel, submit);
+  dialog.append(title, el('p', 'Saldo liberado ' + money(available)), form, status);
+  const operation = crypto.randomUUID();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const data = new FormData(form);
+    submit.disabled = true;
+    status.textContent = '';
+    try {
+      const result = await db.rpc('registrar_pagamento_comissao', {
+        p_comissao_id: row.id, p_valor: Number(data.get('valor')),
+        p_forma_pagamento: data.get('forma'), p_chave_operacao: operation,
+        p_observacao: data.get('observacao') || null
+      });
+      if (result.error) throw new Error(result.error.message);
+      dialog.close();
+      if (selectedModule === 'comissoes') {
+        await show('comissoes');
+        if (selectedModule === 'comissoes') msg('Pagamento registrado.');
+      }
+    } catch (error) {
+      status.textContent = error.message;
+      submit.disabled = false;
+    }
+  };
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+}
+
+function recordColumns(key, row) {
+  return Object.keys(row).filter(column => column !== 'id' || !personRecords.has(key));
+}
+
+function personName(value, name) {
+  if (value === null || value === undefined || value === '') return 'Não informado';
+  return name || 'Nome indisponível';
+}
+
+function visibleValue(key, row, column, people) {
+  const value = row[column];
+  const names = people.get(String(row.id));
+  if (personFields.has(column)) {
+    return personName(value, names?.registro?.[column]);
+  }
+  if (key === 'auditoria' && ['dados_anteriores', 'dados_novos'].includes(column)
+    && value && typeof value === 'object' && !Array.isArray(value)) {
+    const display = {};
+    for (const [name, content] of Object.entries(value)) {
+      const personId = name === 'id' && personRecords.has(row.tabela);
+      if (personId && typeof value.nome === 'string' && value.nome.trim()) continue;
+      const person = personId || personFields.has(name);
+      const label = personId ? 'Nome' : person ? fieldLabel(key, name) : name;
+      display[label] = person ? personName(content, names?.[column]?.[name]) : content;
+    }
+    return JSON.stringify(display);
+  }
+  return value;
+}
+
+function tableFor(key, rows, actions, people = new Map()) {
+  const columns = recordColumns(key, rows[0]);
+  const wrap = el('div');
+  wrap.className = 'scroll';
+  const table = el('table');
+  const header = el('tr');
+  if (actions) header.append(el('th', 'Ações'));
+  columns.forEach(column => header.append(el('th', fieldLabel(key, column))));
+  table.append(header);
+  for (const row of rows) {
+    const tr = el('tr');
+    if (actions) {
+      const td = el('td');
+      rowActions(key, row, td);
+      tr.append(td);
+    }
+    for (const column of columns) {
+      const value = visibleValue(key, row, column, people);
+      const display = ['linha', 'linha_movimentada'].includes(column) ? lineLabel(value)
+        : value === null ? '' : typeof value === 'object' ? JSON.stringify(value)
+        : typeof value === 'boolean' ? (value ? 'Sim' : 'Não') : String(value ?? '');
+      tr.append(el('td', display));
+    }
+    table.append(tr);
+  }
+  wrap.append(table);
+  return wrap;
+}
+
+function buildRowsCsv(key, rows, people) {
+  const columns = recordColumns(key, rows[0]);
+  const headers = columns.map(column => personFields.has(column) ? fieldLabel(key, column) : column);
+  return [headers, ...rows.map(row => columns.map(column => visibleValue(key, row, column, people)))]
+    .map(row => row.map(value => '"' + String(value ?? '').replace(/^[=+@-]/, "'$&").replaceAll('"', '""') + '"').join(';'))
+    .join('\n');
+}
+
+function exportRows(key, rows, people) {
+  const csv = buildRowsCsv(key, rows, people);
+  const link = el('a');
+  link.href = URL.createObjectURL(new Blob(['\ufeff', csv], {type: 'text/csv'}));
+  link.download = key + '.csv';
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+const teamRoles = {
+  comercial: 'Comercial',
+  producao: 'Produção',
+  logistica: 'Logística',
+  financeiro: 'Financeiro',
+  gerente: 'Gerência',
+  administrador: 'Administrador'
+};
+
+function teamRegistration(result) {
+  const section = el('section');
+  section.append(el('h3', 'Cadastrar usuário'));
+  const form = el('form');
+  form.className = 'grid';
+
+  const addField = (name, label, input) => {
+    const wrapper = el('label', label);
+    input.name = name;
+    input.required = true;
+    wrapper.append(input);
+    form.append(wrapper);
+    return wrapper;
+  };
+
+  const name = el('input');
+  name.autocomplete = 'name';
+  name.maxLength = 120;
+  addField('nome', 'Nome completo', name);
+  const email = el('input');
+  email.type = 'email';
+  email.maxLength = 254;
+  addField('email', 'E-mail de acesso', email);
+
+  const role = el('select');
+  for (const [value, label] of Object.entries(teamRoles)) addOption(role, value, label);
+  addField('perfil', 'Perfil de acesso', role);
+
+  const rate = el('input');
+  rate.type = 'number';
+  rate.step = '0.01';
+  rate.min = '0';
+  rate.max = '100';
+  rate.value = '3';
+  const rateLabel = addField('comissao', 'Comissão (%)', rate);
+  role.onchange = () => {
+    rateLabel.hidden = role.value !== 'comercial';
+    rate.disabled = rateLabel.hidden;
+  };
+
+  const delivery = el('select');
+  addOption(delivery, 'link', 'Gerar link para compartilhar');
+  addOption(delivery, 'email', 'Solicitar envio por e-mail');
+  addField('entrega', 'Convite', delivery);
+  const submit = el('button', 'Cadastrar e preparar convite');
+  const feedback = el('p');
+  feedback.setAttribute('role', 'status');
+  form.append(submit);
+  section.append(form, feedback);
+
+  if (result) {
+    if (result.status === 'link') {
+      feedback.textContent = (result.action === 'redefinir' ? 'Link para redefinir a senha pronto.' : 'Convite pronto.')
+        + ' Compartilhe somente com ' + result.email + '.';
+      const link = el('input');
+      link.type = 'text';
+      link.readOnly = true;
+      link.value = result.link;
+      const label = el('label', 'Link para criar a senha');
+      label.append(link);
+      const copy = el('button', 'Copiar link de acesso');
+      copy.type = 'button';
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(link.value);
+          feedback.textContent = 'Link copiado. Envie para ' + result.email + '.';
+        } catch {
+          link.select();
+          feedback.textContent = 'Pressione Ctrl + C para copiar o link selecionado.';
+        }
+      };
+      const whatsapp = el('a', 'Abrir WhatsApp Web');
+      whatsapp.href = 'https://web.whatsapp.com/';
+      whatsapp.target = '_blank';
+      whatsapp.rel = 'noopener noreferrer';
+      const mail = el('a', 'Abrir e-mail com o link');
+      const subject = result.action === 'redefinir' ? 'Redefina sua senha no Ninho dos Quatro' : 'Seu acesso ao Ninho dos Quatro';
+      const message = 'Olá! Use este link para definir sua senha de acesso ao Ninho dos Quatro:\n\n' + result.link;
+      mail.href = 'mailto:' + encodeURIComponent(result.email) + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(message);
+      const share = el('p');
+      share.append(whatsapp, document.createTextNode(' · '), mail);
+      section.append(label, copy, share);
+    } else if (result.status === 'email_solicitado') {
+      feedback.textContent = 'Envio solicitado para ' + result.email + '. A pessoa pode abrir o e-mail para criar a senha.';
+    } else {
+      feedback.textContent = result.action === 'redefinir'
+        ? 'Não foi possível gerar a redefinição. Use Redefinir senha para tentar novamente.'
+        : 'Cadastro salvo. Confira os dados abaixo e tente gerar o link novamente.';
+    }
+  }
+
+  if (result?.action === 'cadastrar' && result.status.endsWith('_indisponivel')) {
+    name.value = result.request.nome;
+    email.value = result.request.email;
+    role.value = result.request.perfil;
+    rate.value = result.request.comissao;
+  }
+  role.onchange();
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    feedback.textContent = 'Preparando convite…';
+    const request = {
+      acao: 'cadastrar',
+      nome: name.value.trim(),
+      email: email.value.trim(),
+      perfil: role.value,
+      comissao: rate.disabled ? 0 : rate.valueAsNumber,
+      entrega: delivery.value
+    };
+
+    try {
+      await submitTeamRequest(request);
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  return section;
+}
+
+async function submitTeamRequest(request) {
+  const response = await db.functions.invoke('ninho-cadastrar-usuario', { body: request });
+  if (response.error) {
+    let details;
+    try { details = await response.error.context?.json(); } catch { /* A resposta pode não conter JSON. */ }
+    throw new Error(details?.error || 'O serviço de cadastro não respondeu. Confira se a função foi publicada.');
+  }
+  if (selectedModule === 'perfis') await show('perfis', 0, { ...response.data, request });
+}
+
+function resetTeamPassword(row) {
+  const dialog = el('dialog');
+  const form = el('form');
+  form.className = 'grid';
+  const label = el('label', 'Como entregar o link?');
+  const delivery = el('select');
+  addOption(delivery, 'link', 'Gerar link para compartilhar');
+  addOption(delivery, 'email', 'Solicitar envio por e-mail');
+  label.append(delivery);
+  const submit = el('button', 'Preparar redefinição');
+  const cancel = el('button', 'Cancelar');
+  cancel.type = 'button';
+  cancel.onclick = () => dialog.close();
+  const status = el('p');
+  status.setAttribute('role', 'status');
+  form.append(label, cancel, submit);
+  dialog.append(el('h2', 'Redefinir senha de ' + row.nome), form, status);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    status.textContent = 'Preparando link…';
+    try {
+      await submitTeamRequest({ acao: 'redefinir', usuario_id: row.id, entrega: delivery.value });
+      dialog.close();
+    } catch (error) {
+      status.textContent = error.message;
+      submit.disabled = false;
+    }
+  };
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+}
+
+async function activateTeamAccount(openingUrl) {
+  const login = $('login');
+  const title = el('h2', 'Crie sua senha de acesso');
+  const back = el('a', 'Voltar ao login');
+  back.href = openingUrl.pathname;
+  login.replaceChildren(title, back);
+  const fragment = new URLSearchParams(openingUrl.hash.slice(1));
+  const tokenHash = fragment.get('token_hash');
+  let session;
+  if (tokenHash) {
+    const result = await db.auth.verifyOtp({ token_hash: tokenHash, type: 'recovery' });
+    if (!result.error) session = result.data.session;
+  } else if (fragment.get('type') === 'recovery' && fragment.has('access_token')) {
+    const result = await db.auth.getSession();
+    if (!result.error && result.data.session?.access_token === fragment.get('access_token')) {
+      session = result.data.session;
+    }
+  }
+
+  history.replaceState(null, '', openingUrl.pathname + openingUrl.search);
+  if (!session) {
+    msg('O link expirou ou já foi usado. Peça um novo convite ao administrador.');
+    return;
+  }
+
+  const form = el('form');
+  const makePassword = label => {
+    const wrapper = el('label', label);
+    const input = el('input');
+    input.type = 'password';
+    input.autocomplete = 'new-password';
+    input.minLength = 8;
+    input.required = true;
+    wrapper.append(input);
+    form.append(wrapper);
+    return input;
+  };
+  const password = makePassword('Senha nova');
+  const repeat = makePassword('Confirme a senha');
+  const save = el('button', 'Salvar senha');
+  form.append(save);
+  login.insertBefore(form, back);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (password.value !== repeat.value) {
+      msg('As duas senhas precisam ser iguais.');
+      return;
+    }
+    save.disabled = true;
+    try {
+      const { error } = await db.auth.updateUser({ password: password.value });
+      if (error) throw new Error(error.message);
+      form.reset();
+      history.replaceState(null, '', openingUrl.pathname);
+      const allowed = await start();
+      if (allowed !== false && $('app').hidden) window.location.replace(openingUrl.pathname);
+    } catch (error) {
+      msg('Não foi possível salvar a senha. ' + error.message);
+      save.disabled = false;
+    }
+  };
+}
+
+const editableRecords = new Set(['galpoes', 'lotes', 'clientes', 'produtos', 'funcionarios', 'perfis']);
+let selectedModule, loadVersion = 0;
+const pageSize = 100;
+
+async function show(key, page = 0, teamResult) {
+  selectedModule = key;
+  const version = ++loadVersion;
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.module === key));
+  msg('');
+  const view = $('view');
+  const headings = {painel: 'Visão geral', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas'};
+  const manager = profile.perfil === 'gerente';
+  view.replaceChildren(el('h2', manager && key === 'vendas' ? 'Autorizações de desconto' : defs[key]?.[0] || headings[key]));
+  if (key === 'configuracoes') return settings(view);
+  if (key === 'simulador') return simulator(view);
+  if (key === 'painel') return dashboard(view);
+  const admin = profile.perfil === 'administrador';
+  if (!admin && !(access[profile.perfil] || []).includes(key)) return;
+  if (key === 'perfis' && admin) view.append(teamRegistration(teamResult));
+  const canRegister = !['auditoria', 'perfis', 'comissoes'].includes(key) && (admin || (writable[profile.perfil] || []).includes(key));
+  const placeholder = el('p', 'Carregando registros…');
+  view.append(placeholder);
+
+  try {
+    const data = db.from(key).select('*').order('id', {ascending: false})
+      .range(page * pageSize, (page + 1) * pageSize);
+    const stock = key === 'estoque' || key === 'vendas' && !manager
+      ? db.from('estoque_ovos').select('linha,quantidade').order('linha') : null;
+    const plantel = ['mortalidade', 'lotes'].includes(key)
+      ? db.from('ninho_plantel_atual').select('*').order('identificacao') : null;
+    const [result, options, stockResult, plantelResult] = await Promise.all([
+      data, canRegister ? referenceChoices(key) : {}, stock, plantel
+    ]);
+    if (version !== loadVersion) return;
+    const failed = [result, stockResult, plantelResult].find(response => response?.error);
+    if (failed) throw new Error(failed.error.message);
+    const rows = result.data.slice(0, pageSize);
+    const people = new Map();
+    if (modulesWithPeople.has(key) && rows.length) {
+      const lookup = await db.rpc('ninho_nomes_do_modulo', {
+        p_modulo: key, p_ids: rows.map(row => row.id)
+      });
+      if (version !== loadVersion) return;
+      if (lookup.error) {
+        msg('Não foi possível carregar os nomes vinculados aos registros.');
+      } else {
+        for (const entry of lookup.data) {
+          const id = String(entry.lancamento_id);
+          if (!people.has(id)) people.set(id, {});
+          const record = people.get(id);
+          record[entry.origem] ??= {};
+          record[entry.origem][entry.campo] = entry.nome;
+        }
+      }
+    }
+    placeholder.remove();
+    if (stockResult) {
+      const cards = el('div');
+      cards.className = 'metrics';
+      for (const item of stockResult.data) {
+        const card = el('div', lineLabel(item.linha));
+        card.className = 'metric';
+        card.append(el('h3', Number(item.quantidade).toLocaleString('pt-BR') + ' ovos'));
+        cards.append(card);
+      }
+      view.append(cards);
+    }
+    if (key === 'estoque') view.append(el('p', 'Movimentações manuais em embalagens. Produção aprovada e vendas aprovadas também atualizam o saldo de ovos.'));
+    if (key === 'produtos') view.append(el('p', 'Preço por embalagem. Referências por ovo: Caipira R$ 1,20 (mínimo R$ 1,15) e Reserva Cage Free R$ 1,00 (mínimo R$ 0,95).'));
+    if (plantelResult?.data.length) {
+      view.append(el('h3', 'Plantel por lote'), tableFor('plantel', plantelResult.data, false));
+    }
+    if (canRegister) view.append(registerForm(key, options));
+    if (rows.length) {
+      view.append(tableFor(key, rows, (key === 'vendas' && (manager || profile.perfil === 'comercial')) ||
+        (admin && (editableRecords.has(key) || ['vendas', 'mortalidade', 'producao', 'recebimentos', 'comissoes'].includes(key))),
+        people));
+      const exportButton = el('button', 'Exportar página CSV');
+      exportButton.onclick = () => exportRows(key, rows, people);
+      view.append(exportButton);
+    } else view.append(el('p', 'Nenhum registro.'));
+    if (page > 0 || result.data.length > pageSize) {
+      const previous = el('button', 'Anterior');
+      const next = el('button', 'Próxima');
+      previous.disabled = page === 0;
+      next.disabled = result.data.length <= pageSize;
+      previous.onclick = () => show(key, page - 1);
+      next.onclick = () => show(key, page + 1);
+      view.append(previous, el('span', 'Página ' + (page + 1)), next);
+    }
+  } catch (error) {
+    if (version !== loadVersion) return;
+    placeholder.remove();
+    msg(error.message);
+  }
+}
+
 async function dashboard(v){if(profile.perfil!=='administrador')return;const now=new Date(),start=now.toISOString().slice(0,7)+'-01',end=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+1,1)).toISOString().slice(0,10);const queries=[db.from('producao').select('ovos_coletados').gte('data',start).lt('data',end).eq('aprovado',true),db.from('vendas').select('valor_total').gte('data',start).lt('data',end).in('status',['aprovado','entregue']),db.from('despesas').select('valor').gte('data',start).lt('data',end),db.from('comissoes').select('valor').eq('status','prevista')];const rs=await Promise.all(queries);if(rs.some(r=>r.error)){msg(rs.find(r=>r.error).error.message);return}const sum=(i,k)=>rs[i].data.reduce((a,b)=>a+Number(b[k]||0),0);const g=el('div');g.className='metrics';for(const [k,n] of [['Ovos aprovados no mês',sum(0,'ovos_coletados')],['Vendas aprovadas no mês',money(sum(1,'valor_total'))],['Despesas registradas no mês',money(sum(2,'valor'))],['Saldo gerencial parcial',money(sum(1,'valor_total')-sum(2,'valor'))],['Comissões previstas (todos os períodos)',money(sum(3,'valor'))]]){const x=el('div',k);x.className='metric';x.append(el('h3',n));g.append(x)}v.append(g,el('p','Saldo parcial: não equivale a lucro líquido contábil. Depende do lançamento integral dos custos.'))}
-function simulator(v){if(profile.perfil!=='administrador')return;const params=[['aves',2500],['postura_pct',86],['perdas_pct',2],['venda_pct',98],['premium_pct',20],['selecao_premium_pct',90],['preco_tradicional',1.08],['preco_premium',1.40],['racao_g_dia',110],['racao_tradicional_kg',2.60],['racao_premium_kg',3.20],['embalagem_por_ovo',0.06],['aluguel',8500],['folha_encargos',8000],['energia_agua',1500],['transporte',1500],['sanidade',500],['manutencao',500],['outros',500],['impostos_pct',6],['comissao_pct',3],['reposicao_mensal',1000],['depreciacao',1000],['juros',0],['capital_giro_dias',45],['investimento',231000]];const f=el('form');f.className='grid';const labels=['Quantidade de aves','Taxa de postura (%)','Perdas na coleta (%)','Venda dos ovos aptos (%)','Aves na linha premium (%)','Seleção premium (%)','Ovo tradicional (R$)','Ovo premium (R$)','Ração por ave (g/dia)','Ração tradicional (R$/kg)','Ração premium (R$/kg)','Embalagem (R$/ovo)','Aluguel (R$/mês)','Folha e encargos (R$/mês)','Energia e água (R$/mês)','Transporte (R$/mês)','Sanidade (R$/mês)','Manutenção (R$/mês)','Outros custos (R$/mês)','Impostos sobre receita (%)','Comissões sobre receita (%)','Reposição (R$/mês)','Depreciação (R$/mês)','Juros (R$/mês)','Capital de giro (dias)','Investimento inicial (R$)'];let group;for(const [k,n] of params){const idx=params.findIndex(x=>x[0]===k);if([0,6,8,12,19,24].includes(idx)){group=el('fieldset');group.append(el('legend',({0:'Plantel e produtividade',6:'Preços de venda',8:'Alimentação e embalagem',12:'Despesas operacionais',19:'Tributos e provisões',24:'Investimento e capital de giro'})[idx]));f.append(group)}const l=el('label',labels[idx]),i=el('input');i.type='number';i.min=0;i.step='any';i.value=n;i.name=k;i.required=true;if(k.endsWith('_pct'))i.max=100;l.append(i);group.append(l)}const out=el('div');out.className='metrics';f.append(el('button','Calcular'));v.append(el('p','Projeção de 30 dias. Não altera a produção nem o financeiro real.'),f,out);f.onsubmit=e=>{e.preventDefault();const p=Object.fromEntries([...new FormData(f)].map(([k,n])=>[k,Number(n)]));const ovos=p.aves*30*p.postura_pct/100*(1-p.perdas_pct/100)*p.venda_pct/100, premium=ovos*p.premium_pct/100*p.selecao_premium_pct/100, receita=(ovos-premium)*p.preco_tradicional+premium*p.preco_premium,racao=p.aves*30*p.racao_g_dia/1000*((1-p.premium_pct/100)*p.racao_tradicional_kg+p.premium_pct/100*p.racao_premium_kg), custos=racao+ovos*p.embalagem_por_ovo+p.aluguel+p.folha_encargos+p.energia_agua+p.transporte+p.sanidade+p.manutencao+p.outros+receita*(p.impostos_pct+p.comissao_pct)/100+p.reposicao_mensal+p.depreciacao+p.juros,lucro=receita-custos;out.replaceChildren();for(const [k,n] of [['Ovos vendidos por dia',Math.round(ovos/30)],['Ovos vendidos por semana',Math.round(ovos/30*7)],['Ovos vendidos por mês',Math.round(ovos)],['Ovos vendidos em 12 meses (ritmo constante)',Math.round(ovos*12)],['Receita',money(receita)],['Ração',money(racao)],['Custos totais',money(custos)],['Lucro líquido estimado',money(lucro)],['Margem líquida estimada',receita?(lucro/receita*100).toFixed(1)+'%':'—'],['Comissões estimadas',money(receita*p.comissao_pct/100)],['Lucro anualizado',money(lucro*12)],['Distância da meta de R$ 30 mil',money(Math.max(0,30000-lucro))],['Distância da meta de R$ 60 mil',money(Math.max(0,60000-lucro))],['Distância da meta de R$ 100 mil',money(Math.max(0,100000-lucro))],['Capital de giro estimado',money(custos*p.capital_giro_dias/30)],['Retorno simples',lucro>0?(p.investimento/lucro).toFixed(1)+' meses':'Sem retorno positivo']]){const x=el('div',k);x.className='metric';x.append(el('h3',n));out.append(x)}const save=el('button','Salvar cenário');save.onclick=async()=>{const r=await db.from('simulacoes').insert({nome:'Cenário '+new Date().toLocaleString('pt-BR'),quantidade_poedeiras:p.aves,parametros:p,resultados:{ovos,receita,racao,custos,lucro}});msg(r.error?r.error.message:'Cenário salvo.');};out.append(save);const print=el('button','Imprimir / salvar PDF');print.onclick=()=>window.print();out.append(print)};f.requestSubmit();}
+function simulator(v){if(profile.perfil!=='administrador')return;const params=[['aves',2500],['postura_pct',86],['perdas_pct',2],['venda_pct',98],['premium_pct',20],['selecao_premium_pct',90],['preco_tradicional',1.00],['preco_premium',1.20],['racao_g_dia',110],['racao_tradicional_kg',2.60],['racao_premium_kg',3.20],['embalagem_por_ovo',0.06],['aluguel',8500],['folha_encargos',8000],['energia_agua',1500],['transporte',1500],['sanidade',500],['manutencao',500],['outros',500],['impostos_pct',6],['comissao_pct',3],['reposicao_mensal',1000],['depreciacao',1000],['juros',0],['capital_giro_dias',45],['investimento',231000]];const f=el('form');f.className='grid';const labels=['Quantidade de aves','Taxa de postura (%)','Perdas na coleta (%)','Venda dos ovos aptos (%)','Aves na linha Caipira (%)','Aproveitamento Caipira (%)','Ovo Reserva Cage Free (R$)','Ovo Caipira (R$)','Ração por ave (g/dia)','Ração Reserva (R$/kg)','Ração Caipira (R$/kg)','Embalagem (R$/ovo)','Aluguel (R$/mês)','Folha e encargos (R$/mês)','Energia e água (R$/mês)','Transporte (R$/mês)','Sanidade (R$/mês)','Manutenção (R$/mês)','Outros custos (R$/mês)','Impostos sobre receita (%)','Comissões sobre receita (%)','Reposição (R$/mês)','Depreciação (R$/mês)','Juros (R$/mês)','Capital de giro (dias)','Investimento inicial (R$)'];let group;for(const [k,n] of params){const idx=params.findIndex(x=>x[0]===k);if([0,6,8,12,19,24].includes(idx)){group=el('fieldset');group.append(el('legend',({0:'Plantel e produtividade',6:'Preços de venda',8:'Alimentação e embalagem',12:'Despesas operacionais',19:'Tributos e provisões',24:'Investimento e capital de giro'})[idx]));f.append(group)}const l=el('label',labels[idx]),i=el('input');i.type='number';i.min=0;i.step='any';i.value=n;i.name=k;i.required=true;if(k.endsWith('_pct'))i.max=100;l.append(i);group.append(l)}const out=el('div');out.className='metrics';f.append(el('button','Calcular'));v.append(el('p','Projeção de 30 dias. Não altera a produção nem o financeiro real.'),f,out);f.onsubmit=e=>{e.preventDefault();const p=Object.fromEntries([...new FormData(f)].map(([k,n])=>[k,Number(n)]));const ovos=p.aves*30*p.postura_pct/100*(1-p.perdas_pct/100)*p.venda_pct/100, premium=ovos*p.premium_pct/100*p.selecao_premium_pct/100, reserva=ovos*(1-p.premium_pct/100), receita=reserva*p.preco_tradicional+premium*p.preco_premium,racao=p.aves*30*p.racao_g_dia/1000*((1-p.premium_pct/100)*p.racao_tradicional_kg+p.premium_pct/100*p.racao_premium_kg), custos=racao+(reserva+premium)*p.embalagem_por_ovo+p.aluguel+p.folha_encargos+p.energia_agua+p.transporte+p.sanidade+p.manutencao+p.outros+receita*(p.impostos_pct+p.comissao_pct)/100+p.reposicao_mensal+p.depreciacao+p.juros,lucro=receita-custos;out.replaceChildren();for(const [k,n] of [['Ovos vendidos por dia',Math.round((reserva+premium)/30)],['Ovos vendidos por semana',Math.round((reserva+premium)/30*7)],['Ovos vendidos por mês',Math.round(reserva+premium)],['Ovos Caipira',Math.round(premium)],['Ovos Reserva',Math.round(reserva)],['Ovos vendidos em 12 meses (ritmo constante)',Math.round((reserva+premium)*12)],['Receita',money(receita)],['Ração',money(racao)],['Custos totais',money(custos)],['Lucro líquido estimado',money(lucro)],['Margem líquida estimada',receita?(lucro/receita*100).toFixed(1)+'%':'—'],['Comissões estimadas',money(receita*p.comissao_pct/100)],['Lucro anualizado',money(lucro*12)],...[30000,60000,100000,150000,200000,300000,400000,500000,750000,1000000].map(meta=>['Distância da meta '+money(meta),money(Math.max(0,meta-lucro))]),['Capital de giro estimado',money(custos*p.capital_giro_dias/30)],['Retorno simples',lucro>0?(p.investimento/lucro).toFixed(1)+' meses':'Sem retorno positivo']]){const x=el('div',k);x.className='metric';x.append(el('h3',n));out.append(x)}const save=el('button','Salvar cenário');save.onclick=async()=>{const r=await db.from('simulacoes').insert({nome:'Cenário '+new Date().toLocaleString('pt-BR'),quantidade_poedeiras:p.aves,parametros:p,resultados:{ovos:reserva+premium,caipira:premium,reserva,receita,racao,custos,lucro}});msg(r.error?r.error.message:'Cenário salvo.');};out.append(save);const print=el('button','Imprimir / salvar PDF');print.onclick=()=>window.print();out.append(print)};f.requestSubmit();}
 const companyFields={nome:'Nome fantasia',razao_social:'Razão social',cnpj:'CNPJ',inscricao_estadual:'Inscrição estadual',endereco:'Endereço',cidade:'Cidade',uf:'UF',cep:'CEP',telefone:'Telefone / WhatsApp',email:'E-mail',site:'Site',responsavel:'Responsável',registro_sanitario:'Registro sanitário',slogan:'Slogan'};
 let company={};
 async function loadCompany(){const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(!r.error&&r.data){company=r.data;document.querySelector('header h1').textContent=(company.nome||'Ninho dos Quatro')+' | Cloud';document.title=(company.nome||'Ninho dos Quatro')+' ERP';if(company.logo&&/^data:image\/(png|jpeg|webp);base64,/.test(company.logo))document.querySelector('header img').src=company.logo;else document.querySelector('header img').src='logo.png';}}
-function editRecord(key,row,v){if(profile.perfil!=='administrador')return;const dialog=el('dialog'),f=el('form');f.className='grid';dialog.append(el('h2','Editar '+defs[key][0]+' #'+row.id),f);for(const spec of defs[key].slice(1)){const [name,type]=spec.split(':');if(!(name in row))continue;const l=el('label',name.replaceAll('_',' ')),i=el('input');i.name=name;i.type=type==='n'?'number':type==='d'?'date':'text';if(type==='n'){i.step=['capacidade','quantidade_inicial','ovos_por_embalagem','galpao_id'].includes(name)?'1':'any';i.min=0;}i.value=row[name]??'';l.append(i);f.append(l)}if('ativo' in row){const l=el('label','Situação'),i=el('select');i.name='ativo';for(const [val,label] of [['true','Ativo'],['false','Inativo']]){const o=el('option',label);o.value=val;i.append(o)}i.value=String(row.ativo);l.append(i);f.append(l)}const cancel=el('button','Cancelar');cancel.type='button';cancel.onclick=()=>dialog.close();f.append(cancel,el('button','Salvar alterações'));f.onsubmit=async e=>{e.preventDefault();const data={};for(const [k,val] of new FormData(f)){const i=f.elements[k];data[k]=k==='ativo'?val==='true':i.type==='number'?(val===''?null:Number(val)):val===''?null:val;}if(!confirm('Confirmar alteração deste cadastro?'))return;const r=await db.from(key).update(data).eq('id',row.id).select('id').single();if(r.error){dialog.querySelector('.editmsg').textContent=r.error.message;return}dialog.close();await show(key);msg('Cadastro atualizado.');};const status=el('p');status.className='editmsg';dialog.append(status);document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();}
+const orderFields = ['produto_id', 'quantidade', 'preco_unitario', 'data_entrega', 'desconto_motivo'];
+
+function canEditOwnOrder(row) {
+  return profile.perfil === 'comercial' && row.status === 'pendente'
+    && String(row.vendedor_id) === String(user.id);
+}
+
+function orderEditError(error) {
+  const { code, message } = error;
+  if (code === 'PGRST202' || /could not find the function .*ninho_editar_pedido_pendente/i.test(message ?? '')) {
+    return 'A edição de pedidos ainda não está disponível. Peça ao administrador para instalar a atualização no Supabase.';
+  }
+  if (code === 'PGRST116' || code === '40001' || code === '40P01') {
+    return 'Não foi possível salvar esta edição. Atualize a página e reabra o pedido.';
+  }
+  if (code === '42501') return 'Seu perfil não tem permissão para editar este pedido.';
+  if (code === 'P0001' && message) return message;
+  return 'Não foi possível salvar o pedido. Confira os dados e tente novamente.';
+}
+
+async function editRecord(key, row) {
+  const admin = profile.perfil === 'administrador';
+  const ownOrder = key === 'vendas' && canEditOwnOrder(row);
+  if (!admin && !ownOrder) return;
+  const version = loadVersion;
+  let choices = {};
+  if (key === 'vendas') {
+    try {
+      choices = await referenceChoices(key, ['produto_id']);
+    } catch {
+      if (version === loadVersion) msg('Não foi possível carregar os produtos. Tente novamente.');
+      return;
+    }
+    if (version !== loadVersion) return;
+  }
+  const dialog = el('dialog');
+  const form = el('form');
+  form.className = 'grid';
+  const title = key === 'vendas' ? 'Editar pedido #' + row.id
+    : personRecords.has(key) ? 'Editar ' + (row.nome || defs[key][0]) : 'Editar ' + defs[key][0] + ' #' + row.id;
+  dialog.append(el('h2', title), form);
+  for (const spec of defs[key].slice(1)) {
+    const [name, type] = spec.split(':');
+    if (!(name in row) || key === 'vendas' && !orderFields.includes(name)) continue;
+    const label = el('label', fieldLabel(key, name));
+    const input = name === 'perfil' ? el('select') : moduleInput(key, name, type, choices[name]);
+    if (name === 'perfil') {
+      input.name = name;
+      input.disabled = key === 'perfis' && String(row.id) === String(user.id);
+      for (const [value, label] of Object.entries(teamRoles)) addOption(input, value, label);
+    }
+    input.required = input.required && row[name] !== null;
+    if (name === 'produto_id' && !choices.produto_id.some(product => String(product.id) === String(row.produto_id))) {
+      addOption(input, row.produto_id, 'Produto atual (#' + row.produto_id + ')');
+    }
+    if (name === 'linha') {
+      const current = String(row[name] ?? '');
+      if (![...input.options].some(option => option.value === current)) {
+        addOption(input, current, lineLabel(current) || 'Sem linha');
+      }
+    }
+    if (name === 'comissao_percentual') {
+      input.max = 100;
+      input.step = '0.01';
+      input.required = true;
+    }
+    input.value = String(row[name] ?? '');
+    label.append(input);
+    form.append(label);
+  }
+  if (key === 'vendas') {
+    const hint = el('p');
+    hint.className = 'note price-note';
+    form.append(hint);
+    const products = choices.produto_id;
+    const inputs = form.elements;
+    const refreshPriceNotice = () => salePriceFeedback(form, products);
+    inputs.produto_id.onchange = () => {
+      const original = inputs.produto_id.value === String(row.produto_id);
+      const selected = products.find(product => String(product.id) === inputs.produto_id.value);
+      inputs.preco_unitario.value = String(original ? row.preco_unitario : selected?.preco ?? '');
+      inputs.desconto_motivo.value = original ? row.desconto_motivo ?? '' : '';
+      refreshPriceNotice();
+    };
+    inputs.preco_unitario.oninput = refreshPriceNotice;
+    refreshPriceNotice();
+  }
+  if ('ativo' in row && key !== 'perfis') {
+    const label = el('label', 'Situação');
+    const select = el('select');
+    select.name = 'ativo';
+    addOption(select, 'true', 'Ativo');
+    addOption(select, 'false', 'Inativo');
+    select.value = String(row.ativo);
+    label.append(select);
+    form.append(label);
+  }
+  const status = el('p');
+  status.className = 'editmsg';
+  status.setAttribute('role', 'status');
+  const cancel = el('button', 'Cancelar');
+  cancel.type = 'button';
+  cancel.onclick = () => dialog.close();
+  const save = el('button', 'Salvar alterações');
+  form.append(cancel, save);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const data = {};
+    for (const [name, value] of new FormData(form)) {
+      const input = form.elements[name];
+      data[name] = name === 'ativo' ? value === 'true'
+        : value === '' ? null : input.type === 'number' ? Number(value) : value;
+    }
+    save.disabled = true;
+    status.textContent = '';
+    try {
+      let result;
+      if (key === 'vendas') {
+        const expected = Object.fromEntries(orderFields.map(name => [name, row[name]]));
+        result = await db.rpc('ninho_editar_pedido_pendente', {
+          p_venda_id: row.id,
+          p_produto_id: data.produto_id,
+          p_quantidade: data.quantidade,
+          p_preco_unitario: data.preco_unitario,
+          p_data_entrega: data.data_entrega,
+          p_motivo: data.desconto_motivo,
+          p_esperado: expected
+        });
+      } else {
+        if (!confirm('Confirmar alteração deste cadastro?')) return;
+        result = await db.from(key).update(data).eq('id', row.id).select('id').single();
+      }
+      if (result.error) throw result.error;
+      dialog.close();
+      if (selectedModule === key) {
+        await show(key);
+        if (selectedModule === key) msg(key === 'vendas' ? 'Pedido atualizado.' : 'Cadastro atualizado.');
+      }
+    } catch (error) {
+      status.textContent = key === 'vendas' ? orderEditError(error) : error.message;
+    } finally {
+      save.disabled = false;
+    }
+  };
+  dialog.append(status);
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+}
 async function settings(v){if(profile.perfil!=='administrador')return;const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(r.error){v.append(el('p','Execute primeiro a migração SQL 3.1 no Supabase. '+r.error.message));return}const f=el('form');f.className='grid';let logo=r.data?.logo||null;for(const [k,label] of Object.entries(companyFields)){const l=el('label',label),i=el('input');i.name=k;i.value=r.data?.[k]||'';if(k==='nome')i.required=true;l.append(i);f.append(l)}const l=el('label','Logomarca (PNG, JPG ou WebP, até 1 MB)'),file=el('input'),preview=el('img');preview.className='logoPreview';preview.src=logo||'logo.png';file.type='file';file.accept='image/png,image/jpeg,image/webp';l.append(file,preview);f.append(l);file.onchange=()=>{const x=file.files[0];if(!x)return;if(x.size>1048576||!['image/png','image/jpeg','image/webp'].includes(x.type)){msg('Imagem inválida ou maior que 1 MB.');file.value='';return}const reader=new FileReader();reader.onload=()=>{logo=reader.result;preview.src=logo};reader.readAsDataURL(x)};const reset=el('button','Restaurar logo original');reset.type='button';reset.onclick=()=>{logo=null;preview.src='logo.png';file.value=''};f.append(reset,el('button','Salvar dados da empresa'));f.onsubmit=async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));const res=await db.from('empresa_config').upsert({id:1,...data,logo}).select('id').single();if(res.error)return msg(res.error.message);await loadCompany();msg('Configurações salvas na nuvem.');};v.append(el('p','Dados compartilhados entre os usuários. Somente administradores podem alterar.'),f,el('h2','Correção de cadastros'));for(const key of ['galpoes','lotes','clientes','produtos','funcionarios']){const b=el('button','Editar '+defs[key][0]);b.onclick=()=>show(key);v.append(b)}}
-start().catch(e=>msg(e.message));
+function syncAccountChange(event, session) {
+  if (!['SIGNED_IN', 'SIGNED_OUT', 'TOKEN_REFRESHED'].includes(event)
+      || !user || sessionReloading || session?.user.id === user.id) return;
+  sessionReloading = true;
+  $('app').hidden = true;
+  window.location.reload();
+}
+
+if (db) {
+  db.auth.onAuthStateChange(syncAccountChange);
+  const opening = openingUrl.searchParams.get('ativar') === '1' ? activateTeamAccount(openingUrl) : start();
+  opening.catch(error => msg(error.message));
+} else {
+  $('auth').querySelector('button').disabled = true;
+  msg('Configure a URL e a chave pública do projeto de teste em config.js.');
+}

@@ -38,6 +38,7 @@ const wholeFields = new Set([
 function fieldLabel(key, name) {
   if (name === 'quantidade' && ['vendas', 'estoque'].includes(key)) return 'Quantidade de embalagens';
   if (name === 'quantidade' && key === 'mortalidade') return 'Aves perdidas';
+  if (name === 'usuario_id' && key === 'mortalidade') return 'Registrado por';
   return labels[name] || name.replaceAll('_', ' ');
 }
 
@@ -367,7 +368,7 @@ function commissionPayment(row) {
   dialog.showModal();
 }
 
-function tableFor(key, rows, view, actions) {
+function tableFor(key, rows, view, actions, authorNames = new Map()) {
   const columns = Object.keys(rows[0]);
   const wrap = el('div');
   wrap.className = 'scroll';
@@ -385,7 +386,9 @@ function tableFor(key, rows, view, actions) {
     }
     for (const column of columns) {
       const value = row[column];
-      const display = ['linha', 'linha_movimentada'].includes(column) ? lineLabel(value)
+      const display = key === 'mortalidade' && column === 'usuario_id'
+        ? authorNames.get(String(row.id)) || (value ? 'Nome indisponível' : 'Não informado')
+        : ['linha', 'linha_movimentada'].includes(column) ? lineLabel(value)
         : value === null ? '' : typeof value === 'object' ? JSON.stringify(value)
         : typeof value === 'boolean' ? (value ? 'Sim' : 'Não') : String(value ?? '');
       tr.append(el('td', display));
@@ -441,9 +444,22 @@ async function show(key, page = 0) {
       data, canRegister ? referenceChoices(key) : {}, stock, plantel
     ]);
     if (version !== loadVersion) return;
-    placeholder.remove();
     const failed = [result, stockResult, plantelResult].find(response => response?.error);
     if (failed) throw new Error(failed.error.message);
+    const rows = result.data.slice(0, pageSize);
+    const authorNames = new Map();
+    if (key === 'mortalidade' && rows.some(row => row.usuario_id)) {
+      const result = await db.rpc('ninho_nomes_mortalidade', {
+        p_ids: rows.filter(row => row.usuario_id).map(row => row.id)
+      });
+      if (version !== loadVersion) return;
+      if (result.error) {
+        msg('Não foi possível carregar os nomes dos responsáveis.');
+      } else {
+        for (const entry of result.data) authorNames.set(String(entry.lancamento_id), entry.nome);
+      }
+    }
+    placeholder.remove();
     if (stockResult) {
       const cards = el('div');
       cards.className = 'metrics';
@@ -461,10 +477,10 @@ async function show(key, page = 0) {
       view.append(el('h3', 'Plantel por lote'), tableFor('plantel', plantelResult.data, view, false));
     }
     if (canRegister) view.append(registerForm(key, options));
-    const rows = result.data.slice(0, pageSize);
     if (rows.length) {
       view.append(tableFor(key, rows, view, (key === 'vendas' && manager) ||
-        (admin && (editableRecords.has(key) || ['vendas', 'mortalidade', 'producao', 'recebimentos', 'comissoes'].includes(key)))));
+        (admin && (editableRecords.has(key) || ['vendas', 'mortalidade', 'producao', 'recebimentos', 'comissoes'].includes(key))),
+        authorNames));
       const exportButton = el('button', 'Exportar página CSV');
       exportButton.onclick = () => exportRows(key, rows);
       view.append(exportButton);

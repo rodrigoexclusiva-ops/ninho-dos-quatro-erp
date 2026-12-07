@@ -4,10 +4,18 @@ const {url, publishableKey} = supabaseConfig;
 const openingUrl = new URL(window.location.href);
 const db = url && publishableKey ? createClient(url, publishableKey) : null;
 const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t, el=(tag,text)=>{const x=document.createElement(tag);if(text!==undefined)x.textContent=text;return x}, money=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});let user,profile;
+let sessionReloading = false;
 const defs={galpoes:['Galpões','nome','comprimento:n','largura:n','capacidade:n'],lotes:['Lotes','galpao_id:n','identificacao','raca','quantidade_inicial:n','data_aquisicao:d','data_nascimento:d','custo_por_ave:n','linha'],producao:['Produção','lote_id:n','data:d','ovos_coletados:n','ovos_descartados:n','ovos_premium:n','racao_consumida_kg:n','observacoes'],mortalidade:['Mortalidade','lote_id:n','data:d','quantidade:n','motivo'],clientes:['Clientes','nome','documento','telefone','email','endereco','cidade','categoria'],produtos:['Produtos','nome','linha','ovos_por_embalagem:n','preco:n','preco_minimo:n'],vendas:['Vendas','cliente_id:n','produto_id:n','quantidade:n','preco_unitario:n','data_entrega:d','desconto_motivo'],estoque:['Estoque','produto_id:n','tipo','quantidade:n','observacoes'],racao:['Ração','tipo_racao','movimentacao','quantidade_kg:n','custo_kg:n','galpao_id:n'],comissoes:['Comissões','venda_id:n','vendedor_id','percentual:n','valor:n'],despesas:['Despesas','categoria','descricao','valor:n','vencimento:d'],recebimentos:['Recebimentos','venda_id:n','valor:n','forma_pagamento','confirmado'],funcionarios:['Funcionários','nome','cargo','salario:n','encargos:n'],investimentos:['Investimentos','descricao','categoria','valor:n'],perfis:['Equipe e comissões','nome','perfil','comissao_percentual:n'],auditoria:['Auditoria']};
 const access={comercial:['clientes','produtos','vendas','estoque','comissoes'],producao:['galpoes','lotes','producao','mortalidade','produtos','estoque'],logistica:['produtos','estoque'],financeiro:[],gerente:['vendas']};const writable={comercial:['clientes','vendas'],producao:['producao','mortalidade']};
 async function start(){const {data}=await db.auth.getUser();user=data.user;if(!user)return;const r=await db.from('perfis').select('nome,perfil,ativo').eq('id',user.id).single();if(r.error||!r.data?.ativo){msg('Perfil não autorizado. Solicite cadastro ao administrador.');await db.auth.signOut();return}profile=r.data;$('login').hidden=true;$('app').hidden=false;$('logout').hidden=false;$('who').textContent=profile.nome+' | '+profile.perfil;const admin=profile.perfil==='administrador';$('nav').replaceChildren();for(const key of [...(admin?['painel','configuracoes','simulador',...Object.keys(defs)]:access[profile.perfil]||[])]){const b=el('button',(profile.perfil==='gerente'&&key==='vendas'?'Autorizações de desconto':defs[key]?.[0])||({painel:'Visão geral',simulador:'Simulador financeiro',configuracoes:'Configurações administrativas'}[key]||key));b.dataset.module=key;b.onclick=()=>show(key);$('nav').append(b)}await loadCompany();if(admin)show('painel');else $('view').textContent='Selecione um módulo.';}
-$('auth').onsubmit=async e=>{e.preventDefault();if(!db)return;msg('');const f=new FormData(e.target);const r=await db.auth.signInWithPassword({email:f.get('email'),password:f.get('password')});if(r.error)msg(r.error.message);else {e.target.reset();start()}};$('logout').onclick=async()=>{await db.auth.signOut();location.reload()};
+$('auth').onsubmit=async e=>{e.preventDefault();if(!db)return;msg('');const f=new FormData(e.target);const r=await db.auth.signInWithPassword({email:f.get('email'),password:f.get('password')});if(r.error)msg(r.error.message);else {e.target.reset();start()}};$('logout').onclick = async () => {
+  const { error } = await db.auth.signOut();
+  if (error) {
+    msg('Não foi possível encerrar a sessão. Tente novamente.');
+  } else if (!sessionReloading) {
+    window.location.reload();
+  }
+};
 const relatedFields = {
   galpao_id: ['galpoes', 'nome'],
   lote_id: ['lotes', 'identificacao'],
@@ -28,7 +36,9 @@ const labels = {
   ovos_descartados: 'Ovos descartados', quantidade_atual: 'Aves atuais',
   mortalidade_aprovada: 'Perdas aprovadas', quantidade_inicial: 'Aves iniciais',
   linha_movimentada: 'Linha movimentada', ovos_movimentados: 'Ovos movimentados',
-  integrado_3_2: 'Integrado ao saldo', cancelamento_motivo: 'Motivo do cancelamento'
+  integrado_3_2: 'Integrado ao saldo', cancelamento_motivo: 'Motivo do cancelamento',
+  vendedor_id: 'Vendedor', usuario_id: 'Registrado por', registrado_por: 'Registrado por',
+  administrador_id: 'Administrador'
 };
 
 const wholeFields = new Set([
@@ -36,10 +46,13 @@ const wholeFields = new Set([
   'ovos_descartados', 'ovos_premium', 'quantidade'
 ]);
 
+const modulesWithPeople = new Set(['estoque', 'mortalidade', 'producao', 'clientes', 'comissoes', 'vendas', 'auditoria']);
+const personFields = new Set(['usuario_id', 'cliente_id', 'vendedor_id', 'desconto_autorizado_por', 'registrado_por', 'administrador_id']);
+const personRecords = new Set(['perfis', 'clientes', 'funcionarios']);
+
 function fieldLabel(key, name) {
   if (name === 'quantidade' && ['vendas', 'estoque'].includes(key)) return 'Quantidade de embalagens';
   if (name === 'quantidade' && key === 'mortalidade') return 'Aves perdidas';
-  if (name === 'usuario_id' && key === 'mortalidade') return 'Registrado por';
   return labels[name] || name.replaceAll('_', ' ');
 }
 
@@ -195,7 +208,16 @@ async function completeAction(key, action, feedback) {
   msg('');
   try {
     const result = await action();
-    if (result.error) throw new Error(result.error.message);
+    if (result.error) {
+      const accessDenied = result.error.code === '42501'
+        || /row-level security policy/i.test(result.error.message);
+      const message = accessDenied
+        ? (key === 'estoque'
+          ? 'A movimentação não foi salva. Entre como administrador e tente novamente.'
+          : 'Seu perfil não tem permissão para concluir esta ação.')
+        : result.error.message;
+      throw new Error(message);
+    }
     if (selectedModule === key) {
       await show(key);
       if (selectedModule === key) msg(feedback);
@@ -380,8 +402,38 @@ function commissionPayment(row) {
   dialog.showModal();
 }
 
-function tableFor(key, rows, actions, authorNames = new Map()) {
-  const columns = Object.keys(rows[0]);
+function recordColumns(key, row) {
+  return Object.keys(row).filter(column => column !== 'id' || !personRecords.has(key));
+}
+
+function personName(value, name) {
+  if (value === null || value === undefined || value === '') return 'Não informado';
+  return name || 'Nome indisponível';
+}
+
+function visibleValue(key, row, column, people) {
+  const value = row[column];
+  const names = people.get(String(row.id));
+  if (personFields.has(column)) {
+    return personName(value, names?.registro?.[column]);
+  }
+  if (key === 'auditoria' && ['dados_anteriores', 'dados_novos'].includes(column)
+    && value && typeof value === 'object' && !Array.isArray(value)) {
+    const display = {};
+    for (const [name, content] of Object.entries(value)) {
+      const personId = name === 'id' && personRecords.has(row.tabela);
+      if (personId && typeof value.nome === 'string' && value.nome.trim()) continue;
+      const person = personId || personFields.has(name);
+      const label = personId ? 'Nome' : person ? fieldLabel(key, name) : name;
+      display[label] = person ? personName(content, names?.[column]?.[name]) : content;
+    }
+    return JSON.stringify(display);
+  }
+  return value;
+}
+
+function tableFor(key, rows, actions, people = new Map()) {
+  const columns = recordColumns(key, rows[0]);
   const wrap = el('div');
   wrap.className = 'scroll';
   const table = el('table');
@@ -397,10 +449,8 @@ function tableFor(key, rows, actions, authorNames = new Map()) {
       tr.append(td);
     }
     for (const column of columns) {
-      const value = row[column];
-      const display = key === 'mortalidade' && column === 'usuario_id'
-        ? authorNames.get(String(row.id)) || (value ? 'Nome indisponível' : 'Não informado')
-        : ['linha', 'linha_movimentada'].includes(column) ? lineLabel(value)
+      const value = visibleValue(key, row, column, people);
+      const display = ['linha', 'linha_movimentada'].includes(column) ? lineLabel(value)
         : value === null ? '' : typeof value === 'object' ? JSON.stringify(value)
         : typeof value === 'boolean' ? (value ? 'Sim' : 'Não') : String(value ?? '');
       tr.append(el('td', display));
@@ -411,11 +461,16 @@ function tableFor(key, rows, actions, authorNames = new Map()) {
   return wrap;
 }
 
-function exportRows(key, rows) {
-  const columns = Object.keys(rows[0]);
-  const csv = [columns, ...rows.map(row => columns.map(column => row[column]))]
+function buildRowsCsv(key, rows, people) {
+  const columns = recordColumns(key, rows[0]);
+  const headers = columns.map(column => personFields.has(column) ? fieldLabel(key, column) : column);
+  return [headers, ...rows.map(row => columns.map(column => visibleValue(key, row, column, people)))]
     .map(row => row.map(value => '"' + String(value ?? '').replace(/^[=+@-]/, "'$&").replaceAll('"', '""') + '"').join(';'))
     .join('\n');
+}
+
+function exportRows(key, rows, people) {
+  const csv = buildRowsCsv(key, rows, people);
   const link = el('a');
   link.href = URL.createObjectURL(new Blob(['\ufeff', csv], {type: 'text/csv'}));
   link.download = key + '.csv';
@@ -699,16 +754,22 @@ async function show(key, page = 0, teamResult) {
     const failed = [result, stockResult, plantelResult].find(response => response?.error);
     if (failed) throw new Error(failed.error.message);
     const rows = result.data.slice(0, pageSize);
-    const authorNames = new Map();
-    if (key === 'mortalidade' && rows.some(row => row.usuario_id)) {
-      const result = await db.rpc('ninho_nomes_mortalidade', {
-        p_ids: rows.filter(row => row.usuario_id).map(row => row.id)
+    const people = new Map();
+    if (modulesWithPeople.has(key) && rows.length) {
+      const lookup = await db.rpc('ninho_nomes_do_modulo', {
+        p_modulo: key, p_ids: rows.map(row => row.id)
       });
       if (version !== loadVersion) return;
-      if (result.error) {
-        msg('Não foi possível carregar os nomes dos responsáveis.');
+      if (lookup.error) {
+        msg('Não foi possível carregar os nomes vinculados aos registros.');
       } else {
-        for (const entry of result.data) authorNames.set(String(entry.lancamento_id), entry.nome);
+        for (const entry of lookup.data) {
+          const id = String(entry.lancamento_id);
+          if (!people.has(id)) people.set(id, {});
+          const record = people.get(id);
+          record[entry.origem] ??= {};
+          record[entry.origem][entry.campo] = entry.nome;
+        }
       }
     }
     placeholder.remove();
@@ -732,9 +793,9 @@ async function show(key, page = 0, teamResult) {
     if (rows.length) {
       view.append(tableFor(key, rows, (key === 'vendas' && (manager || profile.perfil === 'comercial')) ||
         (admin && (editableRecords.has(key) || ['vendas', 'mortalidade', 'producao', 'recebimentos', 'comissoes'].includes(key))),
-        authorNames));
+        people));
       const exportButton = el('button', 'Exportar página CSV');
-      exportButton.onclick = () => exportRows(key, rows);
+      exportButton.onclick = () => exportRows(key, rows, people);
       view.append(exportButton);
     } else view.append(el('p', 'Nenhum registro.'));
     if (page > 0 || result.data.length > pageSize) {
@@ -796,8 +857,9 @@ async function editRecord(key, row) {
   const dialog = el('dialog');
   const form = el('form');
   form.className = 'grid';
-  const title = key === 'vendas' ? 'Editar pedido #' : 'Editar ' + defs[key][0] + ' #';
-  dialog.append(el('h2', title + row.id), form);
+  const title = key === 'vendas' ? 'Editar pedido #' + row.id
+    : personRecords.has(key) ? 'Editar ' + (row.nome || defs[key][0]) : 'Editar ' + defs[key][0] + ' #' + row.id;
+  dialog.append(el('h2', title), form);
   for (const spec of defs[key].slice(1)) {
     const [name, type] = spec.split(':');
     if (!(name in row) || key === 'vendas' && !orderFields.includes(name)) continue;
@@ -907,7 +969,16 @@ async function editRecord(key, row) {
   dialog.showModal();
 }
 async function settings(v){if(profile.perfil!=='administrador')return;const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(r.error){v.append(el('p','Execute primeiro a migração SQL 3.1 no Supabase. '+r.error.message));return}const f=el('form');f.className='grid';let logo=r.data?.logo||null;for(const [k,label] of Object.entries(companyFields)){const l=el('label',label),i=el('input');i.name=k;i.value=r.data?.[k]||'';if(k==='nome')i.required=true;l.append(i);f.append(l)}const l=el('label','Logomarca (PNG, JPG ou WebP, até 1 MB)'),file=el('input'),preview=el('img');preview.className='logoPreview';preview.src=logo||'logo.png';file.type='file';file.accept='image/png,image/jpeg,image/webp';l.append(file,preview);f.append(l);file.onchange=()=>{const x=file.files[0];if(!x)return;if(x.size>1048576||!['image/png','image/jpeg','image/webp'].includes(x.type)){msg('Imagem inválida ou maior que 1 MB.');file.value='';return}const reader=new FileReader();reader.onload=()=>{logo=reader.result;preview.src=logo};reader.readAsDataURL(x)};const reset=el('button','Restaurar logo original');reset.type='button';reset.onclick=()=>{logo=null;preview.src='logo.png';file.value=''};f.append(reset,el('button','Salvar dados da empresa'));f.onsubmit=async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));const res=await db.from('empresa_config').upsert({id:1,...data,logo}).select('id').single();if(res.error)return msg(res.error.message);await loadCompany();msg('Configurações salvas na nuvem.');};v.append(el('p','Dados compartilhados entre os usuários. Somente administradores podem alterar.'),f,el('h2','Correção de cadastros'));for(const key of ['galpoes','lotes','clientes','produtos','funcionarios']){const b=el('button','Editar '+defs[key][0]);b.onclick=()=>show(key);v.append(b)}}
+function syncAccountChange(event, session) {
+  if (!['SIGNED_IN', 'SIGNED_OUT', 'TOKEN_REFRESHED'].includes(event)
+      || !user || sessionReloading || session?.user.id === user.id) return;
+  sessionReloading = true;
+  $('app').hidden = true;
+  window.location.reload();
+}
+
 if (db) {
+  db.auth.onAuthStateChange(syncAccountChange);
   const opening = openingUrl.searchParams.get('ativar') === '1' ? activateTeamAccount(openingUrl) : start();
   opening.catch(error => msg(error.message));
 } else {

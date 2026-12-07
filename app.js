@@ -268,6 +268,21 @@ function rowActions(key, row, container, view) {
       }), 'Venda cancelada.');
     });
   }
+  if (key === 'mortalidade' && (!row.aprovado || !row.motivo?.trim())) {
+    add(row.motivo?.trim() ? 'Editar motivo' : 'Informar motivo', async () => {
+      const reason = window.prompt('Motivo da mortalidade', row.motivo ?? '');
+      if (reason === null) return;
+      const motive = reason.trim();
+      if (!motive) {
+        msg('Informe o motivo antes de salvar.');
+        return;
+      }
+      let query = db.from(key).update({motivo: motive})
+        .eq('id', row.id).eq('aprovado', row.aprovado);
+      query = row.motivo === null ? query.is('motivo', null) : query.eq('motivo', row.motivo);
+      await completeAction(key, () => query.select('id').single(), 'Motivo registrado.');
+    });
+  }
   if (['mortalidade', 'producao'].includes(key) && !row.aprovado) {
     add('Aprovar lançamento', async () => {
       if (confirm('Aprovar este lançamento?')) {

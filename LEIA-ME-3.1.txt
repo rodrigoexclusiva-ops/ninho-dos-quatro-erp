@@ -1,0 +1,5 @@
+1. Antes de publicar, execute MIGRACAO_3_1.sql no SQL Editor do Supabase. O script cria somente a tabela de configuracoes e suas regras; nao altera os registros existentes. Depende das funcoes tem_perfil e registrar_auditoria existentes.
+2. No GitHub, substitua app.js e style.css pelos arquivos desta pasta. Mantenha index.html, logo.png e vercel.json. Aguarde o deploy da Vercel.
+3. Entre como administrador, abra Configuracoes administrativas e salve os dados. Em Galpoes, clique Editar na linha desejada e informe a capacidade correta.
+4. Teste com uma conta nao administradora antes de usar dados reais. A edicao dos cadastros depende das politicas RLS existentes; se negada, nao desative RLS. Envie o erro para analise.
+5. Esta versao nao altera regras de comissao, precos financeiros, usuarios ou relatorios. Nao edita transacoes historicas. Teste de sintaxe JS realizado; nao houve teste no Supabase real.

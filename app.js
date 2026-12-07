@@ -765,6 +765,19 @@ function canEditOwnOrder(row) {
     && String(row.vendedor_id) === String(user.id);
 }
 
+function orderEditError(error) {
+  const { code, message } = error;
+  if (code === 'PGRST202' || /could not find the function .*ninho_editar_pedido_pendente/i.test(message ?? '')) {
+    return 'A edição de pedidos ainda não está disponível. Peça ao administrador para instalar a atualização no Supabase.';
+  }
+  if (code === 'PGRST116' || code === '40001' || code === '40P01') {
+    return 'Não foi possível salvar esta edição. Atualize a página e reabra o pedido.';
+  }
+  if (code === '42501') return 'Seu perfil não tem permissão para editar este pedido.';
+  if (code === 'P0001' && message) return message;
+  return 'Não foi possível salvar o pedido. Confira os dados e tente novamente.';
+}
+
 function editRecord(key, row) {
   const admin = profile.perfil === 'administrador';
   const ownOrder = key === 'vendas' && canEditOwnOrder(row);
@@ -844,14 +857,14 @@ function editRecord(key, row) {
         if (!confirm('Confirmar alteração deste cadastro?')) return;
         result = await db.from(key).update(data).eq('id', row.id).select('id').single();
       }
-      if (result.error) throw new Error(result.error.message);
+      if (result.error) throw result.error;
       dialog.close();
       if (selectedModule === key) {
         await show(key);
         if (selectedModule === key) msg(key === 'vendas' ? 'Pedido atualizado.' : 'Cadastro atualizado.');
       }
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = key === 'vendas' ? orderEditError(error) : error.message;
     } finally {
       save.disabled = false;
     }

@@ -92,8 +92,8 @@ function moduleInput(key, name, type, options) {
   return input;
 }
 
-async function referenceChoices(key) {
-  const specs = defs[key].slice(1).map(spec => spec.split(':')[0]).filter(name => relatedFields[name]);
+async function referenceChoices(key, fields = defs[key].slice(1).map(spec => spec.split(':')[0])) {
+  const specs = fields.filter(name => relatedFields[name]);
   const entries = await Promise.all(specs.map(async name => {
     const [table, label] = relatedFields[name];
     const columns = name === 'produto_id' ? 'id,nome,linha,preco,preco_minimo,ovos_por_embalagem' : label === 'id' ? 'id' : 'id,' + label;
@@ -758,7 +758,7 @@ function simulator(v){if(profile.perfil!=='administrador')return;const params=[[
 const companyFields={nome:'Nome fantasia',razao_social:'Razão social',cnpj:'CNPJ',inscricao_estadual:'Inscrição estadual',endereco:'Endereço',cidade:'Cidade',uf:'UF',cep:'CEP',telefone:'Telefone / WhatsApp',email:'E-mail',site:'Site',responsavel:'Responsável',registro_sanitario:'Registro sanitário',slogan:'Slogan'};
 let company={};
 async function loadCompany(){const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(!r.error&&r.data){company=r.data;document.querySelector('header h1').textContent=(company.nome||'Ninho dos Quatro')+' | Cloud';document.title=(company.nome||'Ninho dos Quatro')+' ERP';if(company.logo&&/^data:image\/(png|jpeg|webp);base64,/.test(company.logo))document.querySelector('header img').src=company.logo;else document.querySelector('header img').src='logo.png';}}
-const orderFields = ['quantidade', 'preco_unitario', 'data_entrega', 'desconto_motivo'];
+const orderFields = ['produto_id', 'quantidade', 'preco_unitario', 'data_entrega', 'desconto_motivo'];
 
 function canEditOwnOrder(row) {
   return profile.perfil === 'comercial' && row.status === 'pendente'
@@ -778,10 +778,21 @@ function orderEditError(error) {
   return 'Não foi possível salvar o pedido. Confira os dados e tente novamente.';
 }
 
-function editRecord(key, row) {
+async function editRecord(key, row) {
   const admin = profile.perfil === 'administrador';
   const ownOrder = key === 'vendas' && canEditOwnOrder(row);
   if (!admin && !ownOrder) return;
+  const version = loadVersion;
+  let choices = {};
+  if (key === 'vendas') {
+    try {
+      choices = await referenceChoices(key, ['produto_id']);
+    } catch {
+      if (version === loadVersion) msg('Não foi possível carregar os produtos. Tente novamente.');
+      return;
+    }
+    if (version !== loadVersion) return;
+  }
   const dialog = el('dialog');
   const form = el('form');
   form.className = 'grid';
@@ -791,13 +802,16 @@ function editRecord(key, row) {
     const [name, type] = spec.split(':');
     if (!(name in row) || key === 'vendas' && !orderFields.includes(name)) continue;
     const label = el('label', fieldLabel(key, name));
-    const input = name === 'perfil' ? el('select') : moduleInput(key, name, type);
+    const input = name === 'perfil' ? el('select') : moduleInput(key, name, type, choices[name]);
     if (name === 'perfil') {
       input.name = name;
       input.disabled = key === 'perfis' && String(row.id) === String(user.id);
       for (const [value, label] of Object.entries(teamRoles)) addOption(input, value, label);
     }
     input.required = input.required && row[name] !== null;
+    if (name === 'produto_id' && !choices.produto_id.some(product => String(product.id) === String(row.produto_id))) {
+      addOption(input, row.produto_id, 'Produto atual (#' + row.produto_id + ')');
+    }
     if (name === 'linha') {
       const current = String(row[name] ?? '');
       if (![...input.options].some(option => option.value === current)) {
@@ -809,9 +823,26 @@ function editRecord(key, row) {
       input.step = '0.01';
       input.required = true;
     }
-    input.value = row[name] ?? '';
+    input.value = String(row[name] ?? '');
     label.append(input);
     form.append(label);
+  }
+  if (key === 'vendas') {
+    const hint = el('p');
+    hint.className = 'note price-note';
+    form.append(hint);
+    const products = choices.produto_id;
+    const inputs = form.elements;
+    const refreshPriceNotice = () => salePriceFeedback(form, products);
+    inputs.produto_id.onchange = () => {
+      const original = inputs.produto_id.value === String(row.produto_id);
+      const selected = products.find(product => String(product.id) === inputs.produto_id.value);
+      inputs.preco_unitario.value = String(original ? row.preco_unitario : selected?.preco ?? '');
+      inputs.desconto_motivo.value = original ? row.desconto_motivo ?? '' : '';
+      refreshPriceNotice();
+    };
+    inputs.preco_unitario.oninput = refreshPriceNotice;
+    refreshPriceNotice();
   }
   if ('ativo' in row && key !== 'perfis') {
     const label = el('label', 'Situação');
@@ -847,6 +878,7 @@ function editRecord(key, row) {
         const expected = Object.fromEntries(orderFields.map(name => [name, row[name]]));
         result = await db.rpc('ninho_editar_pedido_pendente', {
           p_venda_id: row.id,
+          p_produto_id: data.produto_id,
           p_quantidade: data.quantidade,
           p_preco_unitario: data.preco_unitario,
           p_data_entrega: data.data_entrega,

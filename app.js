@@ -7,8 +7,79 @@ const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t, el=(tag,
 let sessionReloading = false;
 const defs={galpoes:['Galpões','nome','comprimento:n','largura:n','capacidade:n'],lotes:['Lotes','galpao_id:n','identificacao','raca','quantidade_inicial:n','data_aquisicao:d','data_nascimento:d','custo_por_ave:n','linha'],producao:['Produção','lote_id:n','data:d','ovos_coletados:n','ovos_descartados:n','ovos_premium:n','racao_consumida_kg:n','observacoes'],mortalidade:['Mortalidade','lote_id:n','data:d','quantidade:n','motivo'],clientes:['Clientes','nome','documento','telefone','email','endereco','cidade','categoria'],produtos:['Produtos','nome','linha','ovos_por_embalagem:n','preco:n','preco_minimo:n'],vendas:['Vendas','cliente_id:n','produto_id:n','quantidade:n','preco_unitario:n','data_entrega:d','desconto_motivo'],estoque:['Estoque','produto_id:n','tipo','quantidade:n','observacoes'],racao:['Ração','tipo_racao','movimentacao','quantidade_kg:n','custo_kg:n','galpao_id:n'],comissoes:['Comissões','venda_id:n','vendedor_id','percentual:n','valor:n'],despesas:['Despesas','categoria','descricao','valor:n','vencimento:d'],recebimentos:['Recebimentos','venda_id:n','valor:n','forma_pagamento','confirmado'],funcionarios:['Funcionários','nome','cargo','salario:n','encargos:n'],investimentos:['Investimentos','descricao','categoria','valor:n'],perfis:['Equipe e comissões','nome','perfil','comissao_percentual:n'],auditoria:['Auditoria']};
 const access={comercial:['clientes','produtos','vendas','estoque','comissoes'],producao:['galpoes','lotes','producao','mortalidade','produtos','estoque'],logistica:['produtos','estoque'],financeiro:[],gerente:['vendas']};const writable={comercial:['clientes','vendas'],producao:['producao','mortalidade']};
-async function start(){const {data}=await db.auth.getUser();user=data.user;if(!user)return;const r=await db.from('perfis').select('nome,perfil,ativo').eq('id',user.id).single();if(r.error||!r.data?.ativo){msg('Perfil não autorizado. Solicite cadastro ao administrador.');await db.auth.signOut();return}profile=r.data;$('login').hidden=true;$('app').hidden=false;$('logout').hidden=false;$('who').textContent=profile.nome+' | '+profile.perfil;const admin=profile.perfil==='administrador';$('nav').replaceChildren();for(const key of [...(admin?['painel','configuracoes','simulador',...Object.keys(defs)]:access[profile.perfil]||[])]){const b=el('button',(profile.perfil==='gerente'&&key==='vendas'?'Autorizações de desconto':defs[key]?.[0])||({painel:'Visão geral',simulador:'Simulador financeiro',configuracoes:'Configurações administrativas'}[key]||key));b.dataset.module=key;b.onclick=()=>show(key);$('nav').append(b)}await loadCompany();if(admin)show('painel');else $('view').textContent='Selecione um módulo.';}
-$('auth').onsubmit=async e=>{e.preventDefault();if(!db)return;msg('');const f=new FormData(e.target);const r=await db.auth.signInWithPassword({email:f.get('email'),password:f.get('password')});if(r.error)msg(r.error.message);else {e.target.reset();start()}};$('logout').onclick = async () => {
+async function start() {
+  const { data } = await db.auth.getUser();
+  user = data.user;
+  if (!user) return;
+
+  const result = await db.from('perfis').select('nome,perfil,ativo').eq('id', user.id).single();
+  if (result.error || !result.data?.ativo) {
+    // Não há painel a recarregar nesta aba após encerrar uma sessão recusada.
+    user = null;
+    profile = null;
+    $('login').append($('msg'));
+    msg(result.data?.ativo === false
+      ? 'Acesso desativado. Fale com o administrador para reativar sua conta.'
+      : 'Perfil não autorizado. Fale com o administrador.');
+    await db.auth.signOut();
+    return false;
+  }
+
+  profile = result.data;
+  $('app').after($('msg'));
+  msg('');
+  $('login').hidden = true;
+  $('app').hidden = false;
+  $('logout').hidden = false;
+  $('who').textContent = profile.nome + ' | ' + profile.perfil;
+  const admin = profile.perfil === 'administrador';
+  const modules = admin
+    ? ['painel', 'configuracoes', 'simulador', ...Object.keys(defs)]
+    : access[profile.perfil] || [];
+  const moduleLabels = {
+    painel: 'Visão geral',
+    configuracoes: 'Configurações administrativas',
+    simulador: 'Simulador financeiro'
+  };
+  $('nav').replaceChildren();
+  for (const key of modules) {
+    const label = profile.perfil === 'gerente' && key === 'vendas'
+      ? 'Autorizações de desconto' : defs[key]?.[0] || moduleLabels[key];
+    const button = el('button', label);
+    button.dataset.module = key;
+    button.onclick = () => show(key);
+    $('nav').append(button);
+  }
+  await loadCompany();
+  if (admin) show('painel');
+  else $('view').textContent = 'Selecione um módulo.';
+}
+
+$('auth').onsubmit = async event => {
+  event.preventDefault();
+  if (!db) return;
+  msg('');
+  const form = event.target;
+  const submit = form.querySelector('button');
+  submit.disabled = true;
+  try {
+    const data = new FormData(form);
+    const result = await db.auth.signInWithPassword({
+      email: data.get('email'), password: data.get('password')
+    });
+    if (result.error) {
+      msg(result.error.message);
+      return;
+    }
+    form.reset();
+    await start();
+  } catch (error) {
+    msg(error.message);
+  } finally {
+    submit.disabled = false;
+  }
+};
+$('logout').onclick = async () => {
   const { error } = await db.auth.signOut();
   if (error) {
     msg('Não foi possível encerrar a sessão. Tente novamente.');
@@ -708,8 +779,8 @@ async function activateTeamAccount(openingUrl) {
       if (error) throw new Error(error.message);
       form.reset();
       history.replaceState(null, '', openingUrl.pathname);
-      await start();
-      if ($('app').hidden) window.location.replace(openingUrl.pathname);
+      const allowed = await start();
+      if (allowed !== false && $('app').hidden) window.location.replace(openingUrl.pathname);
     } catch (error) {
       msg('Não foi possível salvar a senha. ' + error.message);
       save.disabled = false;

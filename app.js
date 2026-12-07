@@ -1,6 +1,7 @@
 import {createClient} from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 import {supabaseConfig} from './config.js';
 const {url, publishableKey} = supabaseConfig;
+const openingUrl = new URL(window.location.href);
 const db = url && publishableKey ? createClient(url, publishableKey) : null;
 const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t, el=(tag,text)=>{const x=document.createElement(tag);if(text!==undefined)x.textContent=text;return x}, money=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});let user,profile;
 const defs={galpoes:['Galpões','nome','comprimento:n','largura:n','capacidade:n'],lotes:['Lotes','galpao_id:n','identificacao','raca','quantidade_inicial:n','data_aquisicao:d','data_nascimento:d','custo_por_ave:n','linha'],producao:['Produção','lote_id:n','data:d','ovos_coletados:n','ovos_descartados:n','ovos_premium:n','racao_consumida_kg:n','observacoes'],mortalidade:['Mortalidade','lote_id:n','data:d','quantidade:n','motivo'],clientes:['Clientes','nome','documento','telefone','email','endereco','cidade','categoria'],produtos:['Produtos','nome','linha','ovos_por_embalagem:n','preco:n','preco_minimo:n'],vendas:['Vendas','cliente_id:n','produto_id:n','quantidade:n','preco_unitario:n','data_entrega:d','desconto_motivo'],estoque:['Estoque','produto_id:n','tipo','quantidade:n','observacoes'],racao:['Ração','tipo_racao','movimentacao','quantidade_kg:n','custo_kg:n','galpao_id:n'],comissoes:['Comissões','venda_id:n','vendedor_id','percentual:n','valor:n'],despesas:['Despesas','categoria','descricao','valor:n','vencimento:d'],recebimentos:['Recebimentos','venda_id:n','valor:n','forma_pagamento','confirmado'],funcionarios:['Funcionários','nome','cargo','salario:n','encargos:n'],investimentos:['Investimentos','descricao','categoria','valor:n'],perfis:['Equipe e comissões','nome','perfil','comissao_percentual:n'],auditoria:['Auditoria']};
@@ -291,6 +292,17 @@ function rowActions(key, row, container, view) {
       }
     });
   }
+  if (key === 'perfis') {
+    if (row.ativo) add('Redefinir senha', () => resetTeamPassword(row));
+    if (String(row.id) !== String(user.id)) {
+      const label = row.ativo ? 'Desativar acesso' : 'Reativar acesso';
+      add(label, async () => {
+        if (!confirm(label + ' de ' + row.nome + '?')) return;
+        await completeAction(key, () => update({ativo: !row.ativo}, ['ativo', row.ativo]),
+          row.ativo ? 'Acesso desativado.' : 'Acesso reativado.');
+      });
+    }
+  }
   if (key === 'recebimentos' && !row.confirmado) {
     add('Confirmar recebimento', async () => {
       if (confirm('Confirmar o valor recebido?')) {
@@ -411,11 +423,250 @@ function exportRows(key, rows) {
   URL.revokeObjectURL(link.href);
 }
 
+const teamRoles = {
+  comercial: 'Comercial',
+  producao: 'Produção',
+  logistica: 'Logística',
+  financeiro: 'Financeiro',
+  gerente: 'Gerência',
+  administrador: 'Administrador'
+};
+
+function teamRegistration(result) {
+  const section = el('section');
+  section.append(el('h3', 'Cadastrar usuário'));
+  const form = el('form');
+  form.className = 'grid';
+
+  const addField = (name, label, input) => {
+    const wrapper = el('label', label);
+    input.name = name;
+    input.required = true;
+    wrapper.append(input);
+    form.append(wrapper);
+    return wrapper;
+  };
+
+  const name = el('input');
+  name.autocomplete = 'name';
+  name.maxLength = 120;
+  addField('nome', 'Nome completo', name);
+  const email = el('input');
+  email.type = 'email';
+  email.maxLength = 254;
+  addField('email', 'E-mail de acesso', email);
+
+  const role = el('select');
+  for (const [value, label] of Object.entries(teamRoles)) addOption(role, value, label);
+  addField('perfil', 'Perfil de acesso', role);
+
+  const rate = el('input');
+  rate.type = 'number';
+  rate.step = '0.01';
+  rate.min = '0';
+  rate.max = '100';
+  rate.value = '3';
+  const rateLabel = addField('comissao', 'Comissão (%)', rate);
+  role.onchange = () => {
+    rateLabel.hidden = role.value !== 'comercial';
+    rate.disabled = rateLabel.hidden;
+  };
+
+  const delivery = el('select');
+  addOption(delivery, 'link', 'Gerar link para compartilhar');
+  addOption(delivery, 'email', 'Solicitar envio por e-mail');
+  addField('entrega', 'Convite', delivery);
+  const submit = el('button', 'Cadastrar e preparar convite');
+  const feedback = el('p');
+  feedback.setAttribute('role', 'status');
+  form.append(submit);
+  section.append(form, feedback);
+
+  if (result) {
+    if (result.status === 'link') {
+      feedback.textContent = (result.action === 'redefinir' ? 'Link para redefinir a senha pronto.' : 'Convite pronto.')
+        + ' Compartilhe somente com ' + result.email + '.';
+      const link = el('input');
+      link.type = 'text';
+      link.readOnly = true;
+      link.value = result.link;
+      const label = el('label', 'Link para criar a senha');
+      label.append(link);
+      const copy = el('button', 'Copiar link de acesso');
+      copy.type = 'button';
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(link.value);
+          feedback.textContent = 'Link copiado. Envie para ' + result.email + '.';
+        } catch {
+          link.select();
+          feedback.textContent = 'Pressione Ctrl + C para copiar o link selecionado.';
+        }
+      };
+      const whatsapp = el('a', 'Abrir WhatsApp Web');
+      whatsapp.href = 'https://web.whatsapp.com/';
+      whatsapp.target = '_blank';
+      whatsapp.rel = 'noopener noreferrer';
+      const mail = el('a', 'Abrir e-mail com o link');
+      const subject = result.action === 'redefinir' ? 'Redefina sua senha no Ninho dos Quatro' : 'Seu acesso ao Ninho dos Quatro';
+      const message = 'Olá! Use este link para definir sua senha de acesso ao Ninho dos Quatro:\n\n' + result.link;
+      mail.href = 'mailto:' + encodeURIComponent(result.email) + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(message);
+      const share = el('p');
+      share.append(whatsapp, document.createTextNode(' · '), mail);
+      section.append(label, copy, share);
+    } else if (result.status === 'email_solicitado') {
+      feedback.textContent = 'Envio solicitado para ' + result.email + '. A pessoa pode abrir o e-mail para criar a senha.';
+    } else {
+      feedback.textContent = result.action === 'redefinir'
+        ? 'Não foi possível gerar a redefinição. Use Redefinir senha para tentar novamente.'
+        : 'Cadastro salvo. Confira os dados abaixo e tente gerar o link novamente.';
+    }
+  }
+
+  if (result?.action === 'cadastrar' && result.status.endsWith('_indisponivel')) {
+    name.value = result.request.nome;
+    email.value = result.request.email;
+    role.value = result.request.perfil;
+    rate.value = result.request.comissao;
+  }
+  role.onchange();
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    feedback.textContent = 'Preparando convite…';
+    const request = {
+      acao: 'cadastrar',
+      nome: name.value.trim(),
+      email: email.value.trim(),
+      perfil: role.value,
+      comissao: rate.disabled ? 0 : rate.valueAsNumber,
+      entrega: delivery.value
+    };
+
+    try {
+      await submitTeamRequest(request);
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  return section;
+}
+
+async function submitTeamRequest(request) {
+  const response = await db.functions.invoke('ninho-cadastrar-usuario', { body: request });
+  if (response.error) {
+    let details;
+    try { details = await response.error.context?.json(); } catch { /* A resposta pode não conter JSON. */ }
+    throw new Error(details?.error || 'O serviço de cadastro não respondeu. Confira se a função foi publicada.');
+  }
+  if (selectedModule === 'perfis') await show('perfis', 0, { ...response.data, request });
+}
+
+function resetTeamPassword(row) {
+  const dialog = el('dialog');
+  const form = el('form');
+  form.className = 'grid';
+  const label = el('label', 'Como entregar o link?');
+  const delivery = el('select');
+  addOption(delivery, 'link', 'Gerar link para compartilhar');
+  addOption(delivery, 'email', 'Solicitar envio por e-mail');
+  label.append(delivery);
+  const submit = el('button', 'Preparar redefinição');
+  const cancel = el('button', 'Cancelar');
+  cancel.type = 'button';
+  cancel.onclick = () => dialog.close();
+  const status = el('p');
+  status.setAttribute('role', 'status');
+  form.append(label, cancel, submit);
+  dialog.append(el('h2', 'Redefinir senha de ' + row.nome), form, status);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    status.textContent = 'Preparando link…';
+    try {
+      await submitTeamRequest({ acao: 'redefinir', usuario_id: row.id, entrega: delivery.value });
+      dialog.close();
+    } catch (error) {
+      status.textContent = error.message;
+      submit.disabled = false;
+    }
+  };
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+}
+
+async function activateTeamAccount(openingUrl) {
+  const login = $('login');
+  const title = el('h2', 'Crie sua senha de acesso');
+  const back = el('a', 'Voltar ao login');
+  back.href = openingUrl.pathname;
+  login.replaceChildren(title, back);
+  const fragment = new URLSearchParams(openingUrl.hash.slice(1));
+  const tokenHash = fragment.get('token_hash');
+  let session;
+  if (tokenHash) {
+    const result = await db.auth.verifyOtp({ token_hash: tokenHash, type: 'recovery' });
+    if (!result.error) session = result.data.session;
+  } else if (fragment.get('type') === 'recovery' && fragment.has('access_token')) {
+    const result = await db.auth.getSession();
+    if (!result.error && result.data.session?.access_token === fragment.get('access_token')) {
+      session = result.data.session;
+    }
+  }
+
+  history.replaceState(null, '', openingUrl.pathname + openingUrl.search);
+  if (!session) {
+    msg('O link expirou ou já foi usado. Peça um novo convite ao administrador.');
+    return;
+  }
+
+  const form = el('form');
+  const makePassword = label => {
+    const wrapper = el('label', label);
+    const input = el('input');
+    input.type = 'password';
+    input.autocomplete = 'new-password';
+    input.minLength = 8;
+    input.required = true;
+    wrapper.append(input);
+    form.append(wrapper);
+    return input;
+  };
+  const password = makePassword('Senha nova');
+  const repeat = makePassword('Confirme a senha');
+  const save = el('button', 'Salvar senha');
+  form.append(save);
+  login.insertBefore(form, back);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (password.value !== repeat.value) {
+      msg('As duas senhas precisam ser iguais.');
+      return;
+    }
+    save.disabled = true;
+    try {
+      const { error } = await db.auth.updateUser({ password: password.value });
+      if (error) throw new Error(error.message);
+      form.reset();
+      history.replaceState(null, '', openingUrl.pathname);
+      await start();
+      if ($('app').hidden) window.location.replace(openingUrl.pathname);
+    } catch (error) {
+      msg('Não foi possível salvar a senha. ' + error.message);
+      save.disabled = false;
+    }
+  };
+}
+
 const editableRecords = new Set(['galpoes', 'lotes', 'clientes', 'produtos', 'funcionarios', 'perfis']);
 let selectedModule, loadVersion = 0;
 const pageSize = 100;
 
-async function show(key, page = 0) {
+async function show(key, page = 0, teamResult) {
   selectedModule = key;
   const version = ++loadVersion;
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.module === key));
@@ -429,6 +680,7 @@ async function show(key, page = 0) {
   if (key === 'painel') return dashboard(view);
   const admin = profile.perfil === 'administrador';
   if (!admin && !(access[profile.perfil] || []).includes(key)) return;
+  if (key === 'perfis' && admin) view.append(teamRegistration(teamResult));
   const canRegister = !['auditoria', 'perfis', 'comissoes'].includes(key) && (admin || (writable[profile.perfil] || []).includes(key));
   const placeholder = el('p', 'Carregando registros…');
   view.append(placeholder);
@@ -507,14 +759,15 @@ const companyFields={nome:'Nome fantasia',razao_social:'Razão social',cnpj:'CNP
 let company={};
 async function loadCompany(){const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(!r.error&&r.data){company=r.data;document.querySelector('header h1').textContent=(company.nome||'Ninho dos Quatro')+' | Cloud';document.title=(company.nome||'Ninho dos Quatro')+' ERP';if(company.logo&&/^data:image\/(png|jpeg|webp);base64,/.test(company.logo))document.querySelector('header img').src=company.logo;else document.querySelector('header img').src='logo.png';}}
 function editRecord(key,row,v){if(profile.perfil!=='administrador')return;const dialog=el('dialog'),f=el('form');f.className='grid';dialog.append(el('h2','Editar '+defs[key][0]+' #'+row.id),f);for(const spec of defs[key].slice(1)){const [name,type]=spec.split(':');if(!(name in row)||(key==='vendas'&&!['quantidade','preco_unitario','data_entrega','desconto_motivo'].includes(name)))continue;const l=el('label',fieldLabel(key,name)),i=moduleInput(key,name,type);
-if(name==='perfil'){const select=el('select');select.name=name;for(const role of ['administrador','gerente','comercial','producao','financeiro','logistica'])addOption(select,role,role);select.value=row[name];l.append(select);f.append(l);continue;}
+if(name==='perfil'){const select=el('select');select.name=name;select.disabled=key==='perfis'&&String(row.id)===String(user.id);for(const role of ['administrador','gerente','comercial','producao','financeiro','logistica'])addOption(select,role,role);select.value=row[name];l.append(select);f.append(l);continue;}
 i.required = i.required && row[name] !== null;
 if(name==='linha'){const current=String(row[name]??'');if(![...i.options].some(option=>option.value===current))addOption(i,current,lineLabel(current)||'Sem linha');}
 if(name==='comissao_percentual'){i.max=100;i.step='0.01';i.required=true;}
-i.value=row[name]??'';l.append(i);f.append(l)}if('ativo' in row){const l=el('label','Situação'),i=el('select');i.name='ativo';for(const [val,label] of [['true','Ativo'],['false','Inativo']]){const o=el('option',label);o.value=val;i.append(o)}i.value=String(row.ativo);l.append(i);f.append(l)}const cancel=el('button','Cancelar');cancel.type='button';cancel.onclick=()=>dialog.close();f.append(cancel,el('button','Salvar alterações'));f.onsubmit=async e=>{e.preventDefault();const data={};for(const [k,val] of new FormData(f)){const i=f.elements[k];data[k]=k==='ativo'?val==='true':i.type==='number'?(val===''?null:Number(val)):val===''?null:val;}if(!confirm('Confirmar alteração deste cadastro?'))return;let query=db.from(key).update(data).eq('id',row.id);if(key==='vendas')query=query.eq('status','pendente');const r=await query.select('id').single();if(r.error){dialog.querySelector('.editmsg').textContent=r.error.message;return}dialog.close();await show(key);msg('Cadastro atualizado.');};const status=el('p');status.className='editmsg';dialog.append(status);document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();}
+i.value=row[name]??'';l.append(i);f.append(l)}if('ativo' in row&&key!=='perfis'){const l=el('label','Situação'),i=el('select');i.name='ativo';for(const [val,label] of [['true','Ativo'],['false','Inativo']]){const o=el('option',label);o.value=val;i.append(o)}i.value=String(row.ativo);l.append(i);f.append(l)}const cancel=el('button','Cancelar');cancel.type='button';cancel.onclick=()=>dialog.close();f.append(cancel,el('button','Salvar alterações'));f.onsubmit=async e=>{e.preventDefault();const data={};for(const [k,val] of new FormData(f)){const i=f.elements[k];data[k]=k==='ativo'?val==='true':i.type==='number'?(val===''?null:Number(val)):val===''?null:val;}if(!confirm('Confirmar alteração deste cadastro?'))return;let query=db.from(key).update(data).eq('id',row.id);if(key==='vendas')query=query.eq('status','pendente');const r=await query.select('id').single();if(r.error){dialog.querySelector('.editmsg').textContent=r.error.message;return}dialog.close();await show(key);msg('Cadastro atualizado.');};const status=el('p');status.className='editmsg';dialog.append(status);document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();}
 async function settings(v){if(profile.perfil!=='administrador')return;const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(r.error){v.append(el('p','Execute primeiro a migração SQL 3.1 no Supabase. '+r.error.message));return}const f=el('form');f.className='grid';let logo=r.data?.logo||null;for(const [k,label] of Object.entries(companyFields)){const l=el('label',label),i=el('input');i.name=k;i.value=r.data?.[k]||'';if(k==='nome')i.required=true;l.append(i);f.append(l)}const l=el('label','Logomarca (PNG, JPG ou WebP, até 1 MB)'),file=el('input'),preview=el('img');preview.className='logoPreview';preview.src=logo||'logo.png';file.type='file';file.accept='image/png,image/jpeg,image/webp';l.append(file,preview);f.append(l);file.onchange=()=>{const x=file.files[0];if(!x)return;if(x.size>1048576||!['image/png','image/jpeg','image/webp'].includes(x.type)){msg('Imagem inválida ou maior que 1 MB.');file.value='';return}const reader=new FileReader();reader.onload=()=>{logo=reader.result;preview.src=logo};reader.readAsDataURL(x)};const reset=el('button','Restaurar logo original');reset.type='button';reset.onclick=()=>{logo=null;preview.src='logo.png';file.value=''};f.append(reset,el('button','Salvar dados da empresa'));f.onsubmit=async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));const res=await db.from('empresa_config').upsert({id:1,...data,logo}).select('id').single();if(res.error)return msg(res.error.message);await loadCompany();msg('Configurações salvas na nuvem.');};v.append(el('p','Dados compartilhados entre os usuários. Somente administradores podem alterar.'),f,el('h2','Correção de cadastros'));for(const key of ['galpoes','lotes','clientes','produtos','funcionarios']){const b=el('button','Editar '+defs[key][0]);b.onclick=()=>show(key);v.append(b)}}
 if (db) {
-  start().catch(error => msg(error.message));
+  const opening = openingUrl.searchParams.get('ativar') === '1' ? activateTeamAccount(openingUrl) : start();
+  opening.catch(error => msg(error.message));
 } else {
   $('auth').querySelector('button').disabled = true;
   msg('Configure a URL e a chave pública do projeto de teste em config.js.');

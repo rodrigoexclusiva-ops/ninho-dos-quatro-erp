@@ -1,16 +1,490 @@
 import {createClient} from 'https://esm.sh/@supabase/supabase-js@2.49.4';
-const db=createClient('https://srzinnbklbrydsyjxlzv.supabase.co','sb_publishable_x7yAOVF0pcxDDKD_kCWjtw_sQjgcAbZ');
+import {supabaseConfig} from './config.js';
+const {url, publishableKey} = supabaseConfig;
+const db = url && publishableKey ? createClient(url, publishableKey) : null;
 const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t, el=(tag,text)=>{const x=document.createElement(tag);if(text!==undefined)x.textContent=text;return x}, money=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});let user,profile;
-const defs={galpoes:['Galpões','nome','comprimento:n','largura:n','capacidade:n'],lotes:['Lotes','galpao_id:n','identificacao','raca','quantidade_inicial:n','data_aquisicao:d','custo_por_ave:n','linha'],producao:['Produção','lote_id:n','data:d','ovos_coletados:n','ovos_descartados:n','ovos_premium:n','racao_consumida_kg:n','observacoes'],mortalidade:['Mortalidade','lote_id:n','data:d','quantidade:n','motivo'],clientes:['Clientes','nome','telefone','email','endereco','cidade','categoria'],produtos:['Produtos','nome','linha','ovos_por_embalagem:n','preco:n'],vendas:['Vendas','cliente_id:n','produto_id:n','quantidade:n','preco_unitario:n','data_entrega:d'],estoque:['Estoque','produto_id:n','tipo','quantidade:n','observacoes'],racao:['Ração','tipo_racao','movimentacao','quantidade_kg:n','custo_kg:n','galpao_id:n'],comissoes:['Comissões','venda_id:n','vendedor_id','percentual:n','valor:n'],despesas:['Despesas','categoria','descricao','valor:n','vencimento:d'],recebimentos:['Recebimentos','venda_id:n','valor:n','forma_pagamento'],funcionarios:['Funcionários','nome','cargo','salario:n','encargos:n'],investimentos:['Investimentos','descricao','categoria','valor:n'],auditoria:['Auditoria']};
-const access={comercial:['clientes','produtos','vendas','estoque','comissoes'],producao:['galpoes','producao','mortalidade','produtos','estoque'],logistica:['produtos','estoque'],financeiro:[]};const writable={comercial:['clientes','vendas'],producao:['producao','mortalidade']};
-async function start(){const {data}=await db.auth.getUser();user=data.user;if(!user)return;const r=await db.from('perfis').select('nome,perfil,ativo').eq('id',user.id).single();if(r.error||!r.data?.ativo){msg('Perfil não autorizado. Solicite cadastro ao administrador.');await db.auth.signOut();return}profile=r.data;$('login').hidden=true;$('app').hidden=false;$('logout').hidden=false;$('who').textContent=profile.nome+' | '+profile.perfil;const admin=profile.perfil==='administrador';$('nav').replaceChildren();for(const key of [...(admin?['painel','configuracoes','simulador',...Object.keys(defs)]:access[profile.perfil]||[])]){const b=el('button',defs[key]?.[0]||({painel:'Visão geral',simulador:'Simulador financeiro',configuracoes:'Configurações administrativas'}[key]||key));b.dataset.module=key;b.onclick=()=>show(key);$('nav').append(b)}await loadCompany();if(admin)show('painel');else $('view').textContent='Selecione um módulo.';}
-$('auth').onsubmit=async e=>{e.preventDefault();msg('');const f=new FormData(e.target);const r=await db.auth.signInWithPassword({email:f.get('email'),password:f.get('password')});if(r.error)msg(r.error.message);else {e.target.reset();start()}};$('logout').onclick=async()=>{await db.auth.signOut();location.reload()};
-async function show(key){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.module===key));msg('');const v=$('view');v.replaceChildren(el('h2',defs[key]?.[0]||({painel:'Visão geral',simulador:'Simulador financeiro',configuracoes:'Configurações administrativas'}[key]||key)));if(key==='configuracoes')return settings(v);if(key==='simulador')return simulator(v);if(key==='painel')return dashboard(v);const admin=profile.perfil==='administrador';if(!admin&&!(access[profile.perfil]||[]).includes(key))return;const r=await db.from(key).select('*').limit(500);if(r.error){msg(r.error.message);return}const rows=r.data||[];if(key!=='auditoria'&&(admin||(writable[profile.perfil]||[]).includes(key))){const f=el('form');f.className='grid';for(const spec of defs[key].slice(1)){const [name,type]=spec.split(':');const l=el('label',name.replaceAll('_',' '));const i=el('input');i.name=name;i.type=type==='n'?'number':type==='d'?'date':'text';if(type==='n')i.step='any';l.append(i);f.append(l)}f.append(el('button','Registrar'));f.onsubmit=async e=>{e.preventDefault();const data={};for(const [k,val] of new FormData(f))if(val!=='')data[k]=f.elements[k].type==='number'?Number(val):val;const res=await db.from(key).insert(data);if(res.error)msg(res.error.message);else show(key)};v.append(f)}if(!rows.length){v.append(el('p','Nenhum registro.'));return}const editable=admin&&['galpoes','lotes','clientes','produtos','funcionarios'].includes(key);const cols=Object.keys(rows[0]),wrap=el('div');wrap.className='scroll';const t=el('table'),h=el('tr');cols.forEach(c=>h.append(el('th',c)));if(editable)h.append(el('th','Ações'));t.append(h);for(const row of rows){const tr=el('tr');cols.forEach(c=>tr.append(el('td',typeof row[c]==='object'?JSON.stringify(row[c]):String(row[c]??''))));if(editable){const td=el('td'),b=el('button','Editar');b.onclick=()=>editRecord(key,row,v);td.append(b);tr.append(td)}t.append(tr)}wrap.append(t);v.append(wrap);const b=el('button','Exportar CSV');b.onclick=()=>{const csv=[cols,...rows.map(r=>cols.map(c=>r[c]))].map(r=>r.map(x=>'"'+String(x??'').replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"').join(';')).join('\n');const a=el('a');a.href=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv'}));a.download=key+'.csv';a.click();URL.revokeObjectURL(a.href)};v.append(b)}
+const defs={galpoes:['Galpões','nome','comprimento:n','largura:n','capacidade:n'],lotes:['Lotes','galpao_id:n','identificacao','raca','quantidade_inicial:n','data_aquisicao:d','data_nascimento:d','custo_por_ave:n','linha'],producao:['Produção','lote_id:n','data:d','ovos_coletados:n','ovos_descartados:n','ovos_premium:n','racao_consumida_kg:n','observacoes'],mortalidade:['Mortalidade','lote_id:n','data:d','quantidade:n','motivo'],clientes:['Clientes','nome','documento','telefone','email','endereco','cidade','categoria'],produtos:['Produtos','nome','linha','ovos_por_embalagem:n','preco:n','preco_minimo:n'],vendas:['Vendas','cliente_id:n','produto_id:n','quantidade:n','preco_unitario:n','data_entrega:d','desconto_motivo'],estoque:['Estoque','produto_id:n','tipo','quantidade:n','observacoes'],racao:['Ração','tipo_racao','movimentacao','quantidade_kg:n','custo_kg:n','galpao_id:n'],comissoes:['Comissões','venda_id:n','vendedor_id','percentual:n','valor:n'],despesas:['Despesas','categoria','descricao','valor:n','vencimento:d'],recebimentos:['Recebimentos','venda_id:n','valor:n','forma_pagamento','confirmado'],funcionarios:['Funcionários','nome','cargo','salario:n','encargos:n'],investimentos:['Investimentos','descricao','categoria','valor:n'],perfis:['Equipe e comissões','nome','perfil','comissao_percentual:n'],auditoria:['Auditoria']};
+const access={comercial:['clientes','produtos','vendas','estoque','comissoes'],producao:['galpoes','lotes','producao','mortalidade','produtos','estoque'],logistica:['produtos','estoque'],financeiro:[],gerente:['vendas']};const writable={comercial:['clientes','vendas'],producao:['producao','mortalidade']};
+async function start(){const {data}=await db.auth.getUser();user=data.user;if(!user)return;const r=await db.from('perfis').select('nome,perfil,ativo').eq('id',user.id).single();if(r.error||!r.data?.ativo){msg('Perfil não autorizado. Solicite cadastro ao administrador.');await db.auth.signOut();return}profile=r.data;$('login').hidden=true;$('app').hidden=false;$('logout').hidden=false;$('who').textContent=profile.nome+' | '+profile.perfil;const admin=profile.perfil==='administrador';$('nav').replaceChildren();for(const key of [...(admin?['painel','configuracoes','simulador',...Object.keys(defs)]:access[profile.perfil]||[])]){const b=el('button',(profile.perfil==='gerente'&&key==='vendas'?'Autorizações de desconto':defs[key]?.[0])||({painel:'Visão geral',simulador:'Simulador financeiro',configuracoes:'Configurações administrativas'}[key]||key));b.dataset.module=key;b.onclick=()=>show(key);$('nav').append(b)}await loadCompany();if(admin)show('painel');else $('view').textContent='Selecione um módulo.';}
+$('auth').onsubmit=async e=>{e.preventDefault();if(!db)return;msg('');const f=new FormData(e.target);const r=await db.auth.signInWithPassword({email:f.get('email'),password:f.get('password')});if(r.error)msg(r.error.message);else {e.target.reset();start()}};$('logout').onclick=async()=>{await db.auth.signOut();location.reload()};
+const relatedFields = {
+  galpao_id: ['galpoes', 'nome'],
+  lote_id: ['lotes', 'identificacao'],
+  cliente_id: ['clientes', 'nome'],
+  produto_id: ['produtos', 'nome'],
+  venda_id: ['vendas', 'id']
+};
+
+const labels = {
+  galpao_id: 'Galpão', lote_id: 'Lote', cliente_id: 'Cliente', produto_id: 'Produto',
+  venda_id: 'Venda', preco: 'Preço por embalagem (R$)', preco_minimo: 'Preço mínimo por embalagem (R$)',
+  preco_unitario: 'Preço por embalagem (R$)', preco_tabela: 'Preço de tabela na venda',
+  preco_minimo_aplicado: 'Preço mínimo na venda', desconto_motivo: 'Motivo do desconto',
+  desconto_decisao: 'Decisão do desconto', desconto_autorizado_por: 'Responsável pela decisão',
+  desconto_autorizado_em: 'Data da decisão', desconto_cargo: 'Cargo na decisão',
+  ovos_por_embalagem: 'Ovos por embalagem', data_entrega: 'Data de entrega',
+  ovos_premium: 'Ovos Caipira', ovos_coletados: 'Ovos coletados',
+  ovos_descartados: 'Ovos descartados', quantidade_atual: 'Aves atuais',
+  mortalidade_aprovada: 'Perdas aprovadas', quantidade_inicial: 'Aves iniciais',
+  linha_movimentada: 'Linha movimentada', ovos_movimentados: 'Ovos movimentados',
+  integrado_3_2: 'Integrado ao saldo', cancelamento_motivo: 'Motivo do cancelamento'
+};
+
+const wholeFields = new Set([
+  'capacidade', 'quantidade_inicial', 'ovos_por_embalagem', 'ovos_coletados',
+  'ovos_descartados', 'ovos_premium', 'quantidade'
+]);
+
+function fieldLabel(key, name) {
+  if (name === 'quantidade' && ['vendas', 'estoque'].includes(key)) return 'Quantidade de embalagens';
+  if (name === 'quantidade' && key === 'mortalidade') return 'Aves perdidas';
+  return labels[name] || name.replaceAll('_', ' ');
+}
+
+function lineLabel(value) {
+  const key = String(value ?? '').trim().toLowerCase();
+  if (['tradicional', 'reserva', 'cage free', 'reserva cage free'].includes(key)) return 'Reserva Cage Free';
+  if (['premium', 'caipira'].includes(key)) return 'Caipira';
+  return value ?? '';
+}
+
+function today() {
+  return new Intl.DateTimeFormat('sv-SE', {timeZone: 'America/Sao_Paulo'}).format(new Date());
+}
+
+function addOption(select, value, label) {
+  const option = el('option', label);
+  option.value = String(value);
+  select.append(option);
+}
+
+function moduleInput(key, name, type, options) {
+  const choice = name === 'linha' ? [
+    ['tradicional', 'Reserva Cage Free'], ['premium', 'Caipira']
+  ] : name === 'tipo' && key === 'estoque' ? [
+    ['entrada', 'Entrada'], ['saida', 'Saída'], ['perda', 'Perda']
+  ] : name === 'confirmado' ? [
+    ['false', 'Pendente'], ['true', 'Confirmado']
+  ] : null;
+  const input = el(options || choice ? 'select' : 'input');
+  input.name = name;
+  if (options) {
+    addOption(input, '', 'Selecione');
+    for (const item of options) {
+      const label = item[relatedFields[name][1]];
+      addOption(input, item.id, String(label ?? item.id));
+    }
+    input.required = true;
+  } else if (choice) {
+    for (const [value, label] of choice) addOption(input, value, label);
+  } else {
+    input.type = type === 'n' ? 'number' : type === 'd' ? 'date' : 'text';
+    if (type === 'd') input.value = today();
+    if (type === 'n') {
+      input.step = wholeFields.has(name) ? '1' : ['preco', 'preco_minimo', 'preco_unitario', 'valor'].includes(name) ? '0.01' : 'any';
+      input.min = name === 'quantidade' || name === 'ovos_por_embalagem' ? '1' : '0';
+    }
+    input.required = ['nome', 'identificacao', 'quantidade', 'preco', 'preco_unitario', 'ovos_por_embalagem', 'ovos_coletados', 'quantidade_inicial'].includes(name)
+      || (key === 'estoque' && name === 'observacoes');
+  }
+  return input;
+}
+
+async function referenceChoices(key) {
+  const specs = defs[key].slice(1).map(spec => spec.split(':')[0]).filter(name => relatedFields[name]);
+  const entries = await Promise.all(specs.map(async name => {
+    const [table, label] = relatedFields[name];
+    const columns = name === 'produto_id' ? 'id,nome,linha,preco,preco_minimo,ovos_por_embalagem' : label === 'id' ? 'id' : 'id,' + label;
+    const result = [];
+    for (let start = 0;; start += 500) {
+      let query = db.from(table).select(columns);
+      if (['lotes', 'clientes', 'produtos', 'galpoes'].includes(table)) query = query.eq('ativo', true);
+      const page = await query.order(label).order('id').range(start, start + 499);
+      if (page.error) throw new Error(page.error.message);
+      result.push(...page.data);
+      if (page.data.length < 500) break;
+    }
+    return [name, result];
+  }));
+  return Object.fromEntries(entries);
+}
+
+function salePriceFeedback(form, products) {
+  const product = products.find(row => String(row.id) === form.elements.produto_id.value);
+  const hint = form.querySelector('.price-note');
+  form.elements.desconto_motivo.required = false;
+  if (!product) {
+    hint.textContent = 'Selecione um produto para ver o preço de tabela e o mínimo.';
+    return;
+  }
+  const official = Number(product.preco);
+  const minimum = Number(product.preco_minimo ?? Math.max(0, official - 0.05 * product.ovos_por_embalagem));
+  const offered = form.elements.preco_unitario.valueAsNumber;
+  const exceptional = offered < minimum - 1e-8 || offered < official * 0.90 - 1e-8;
+  form.elements.desconto_motivo.required = exceptional;
+  hint.textContent = 'Tabela ' + money(official) + ' · mínimo ' + money(minimum) + ' por embalagem.'
+    + (exceptional ? ' O valor proposto exige autorização antes da aprovação da venda.' : '');
+}
+
+function registerForm(key, options) {
+  const form = el('form');
+  form.className = 'grid';
+  for (const spec of defs[key].slice(1)) {
+    const [name, type] = spec.split(':');
+    const label = el('label', fieldLabel(key, name));
+    label.append(moduleInput(key, name, type, options[name]));
+    form.append(label);
+  }
+  if (key === 'produtos') {
+    let lastSuggestion = '';
+    const suggestPrice = () => {
+      const units = form.elements.ovos_por_embalagem.valueAsNumber;
+      if (!(units > 0)) return;
+      const price = form.elements.preco;
+      const unitPrice = form.elements.linha.value === 'premium' ? 1.20 : 1;
+      if (price.value === '' || Number(price.value) === Number(lastSuggestion)) {
+        lastSuggestion = (units * unitPrice).toFixed(2);
+        price.value = lastSuggestion;
+      }
+    };
+    form.elements.linha.onchange = suggestPrice;
+    form.elements.ovos_por_embalagem.oninput = suggestPrice;
+  }
+  if (key === 'vendas') {
+    const hint = el('p');
+    hint.className = 'note price-note';
+    form.append(hint);
+    form.elements.produto_id.onchange = () => {
+      const selected = options.produto_id.find(row => String(row.id) === form.elements.produto_id.value);
+      form.elements.preco_unitario.value = selected?.preco ?? '';
+      salePriceFeedback(form, options.produto_id);
+    };
+    form.elements.preco_unitario.oninput = () => salePriceFeedback(form, options.produto_id);
+    salePriceFeedback(form, options.produto_id);
+  }
+  const submit = el('button', 'Registrar');
+  form.append(submit);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const data = {};
+    for (const [name, value] of new FormData(form)) {
+      if (value === '') continue;
+      const input = form.elements[name];
+      data[name] = name === 'confirmado' ? value === 'true'
+        : relatedFields[name] ? value : input.type === 'number' ? Number(value) : value;
+    }
+    if (key === 'vendas') {
+      data.vendedor_id = user.id;
+      data.status = 'pendente';
+      data.pagamento = 'pendente';
+    }
+    if (key === 'producao' && (data.ovos_descartados || 0) + (data.ovos_premium || 0) > data.ovos_coletados) {
+      msg('A soma de descartes e ovos Caipira não pode superar a coleta.');
+      return;
+    }
+    submit.disabled = true;
+    await completeAction(key, () => db.from(key).insert(data), 'Registro salvo.');
+    submit.disabled = false;
+  };
+  return form;
+}
+
+async function completeAction(key, action, feedback) {
+  msg('');
+  try {
+    const result = await action();
+    if (result.error) throw new Error(result.error.message);
+    if (selectedModule === key) {
+      await show(key);
+      if (selectedModule === key) msg(feedback);
+    }
+  } catch (error) {
+    msg(error.message);
+  }
+}
+
+function rowActions(key, row, container, view) {
+  const admin = profile.perfil === 'administrador';
+  const manager = profile.perfil === 'gerente';
+  const add = (label, action) => {
+    const button = el('button', label);
+    button.onclick = async () => {
+      button.disabled = true;
+      try { await action(); } finally { button.disabled = false; }
+    };
+    container.append(button);
+  };
+  const update = (data, where) => {
+    let query = db.from(key).update(data).eq('id', row.id);
+    if (where) query = query.eq(...where);
+    if (key === 'vendas' && data.status === 'aprovado') {
+      query = query.eq('preco_unitario', row.preco_unitario).eq('quantidade', row.quantidade).eq('produto_id', row.produto_id);
+    }
+    return query.select('id').single();
+  };
+  const decide = async authorize => {
+    const justification = window.prompt(authorize ? 'Justificativa da autorização' : 'Motivo da recusa');
+    if (justification === null) return;
+    await completeAction(key, () => db.rpc('ninho_decidir_desconto', {
+      p_venda_id: row.id, p_autorizar: authorize, p_justificativa: justification
+    }), 'Decisão registrada.');
+  };
+
+  if (key === 'vendas' && row.status === 'pendente') {
+    const exceptional = row.preco_tabela !== null && (
+      Number(row.preco_unitario) < Number(row.preco_minimo_aplicado) - 1e-8 ||
+      Number(row.preco_unitario) < Number(row.preco_tabela) * 0.90 - 1e-8
+    );
+    const adminOnly = Number(row.preco_unitario) < Number(row.preco_tabela) * 0.90 - 1e-8;
+    if (exceptional && !row.desconto_decisao && (admin || manager && !adminOnly)) {
+      add('Autorizar desconto', () => decide(true));
+      add('Recusar desconto', () => decide(false));
+    }
+    if (admin) add('Editar condições', () => editRecord(key, row, view));
+    if (admin && (!exceptional || row.desconto_decisao === 'autorizado')) {
+      add('Aprovar venda', async () => {
+        if (confirm('Aprovar a venda e baixar os ovos do estoque?')) {
+          await completeAction(key, () => update({status: 'aprovado'}, ['status', 'pendente']), 'Venda aprovada. Estoque atualizado.');
+        }
+      });
+    }
+  }
+  if (!admin) return;
+  if (key === 'vendas' && row.status === 'aprovado') {
+    add('Registrar entrega', async () => {
+      if (confirm('Confirmar a entrega desta venda?')) {
+        await completeAction(key, () => update({status: 'entregue', data_entrega: today()}, ['status', 'aprovado']), 'Entrega registrada.');
+      }
+    });
+  }
+  if (key === 'vendas' && ['pendente', 'aprovado'].includes(row.status)) {
+    add('Cancelar venda', async () => {
+      const reason = window.prompt('Motivo do cancelamento');
+      if (reason === null) return;
+      const returned = row.status === 'aprovado' && confirm('Confirma que os ovos já retornaram fisicamente ao estoque?');
+      if (row.status === 'aprovado' && !returned) return;
+      await completeAction(key, () => db.rpc('ninho_cancelar_venda', {
+        p_venda_id: row.id, p_motivo: reason, p_devolvido: returned
+      }), 'Venda cancelada.');
+    });
+  }
+  if (['mortalidade', 'producao'].includes(key) && !row.aprovado) {
+    add('Aprovar lançamento', async () => {
+      if (confirm('Aprovar este lançamento?')) {
+        await completeAction(key, () => update({aprovado: true}, ['aprovado', false]), 'Lançamento aprovado.');
+      }
+    });
+  }
+  if (key === 'recebimentos' && !row.confirmado) {
+    add('Confirmar recebimento', async () => {
+      if (confirm('Confirmar o valor recebido?')) {
+        await completeAction(key, () => update({confirmado: true}, ['confirmado', false]), 'Recebimento confirmado.');
+      }
+    });
+  }
+  if (key === 'comissoes' && ['prevista', 'liberada'].includes(row.status) &&
+      Number(row.valor_liberado) > Number(row.valor_pago)) {
+    add('Registrar pagamento', () => commissionPayment(row));
+  }
+  if (editableRecords.has(key)) add('Editar', () => editRecord(key, row, view));
+}
+
+function commissionPayment(row) {
+  const dialog = el('dialog');
+  const form = el('form');
+  form.className = 'grid';
+  const available = (Number(row.valor_liberado) - Number(row.valor_pago)).toFixed(2);
+  const title = el('h2', 'Pagamento da comissão #' + row.id);
+  const status = el('p');
+  status.className = 'editmsg';
+  status.setAttribute('role', 'status');
+  const fields = [
+    ['valor', 'Valor pago (R$)', 'number'],
+    ['forma', 'Forma de pagamento', 'text'],
+    ['observacao', 'Observação', 'text']
+  ];
+  for (const [name, text, type] of fields) {
+    const label = el('label', text);
+    const input = el('input');
+    input.name = name;
+    input.type = type;
+    input.required = name !== 'observacao';
+    if (name === 'valor') {
+      input.min = '0.01';
+      input.max = available;
+      input.step = '0.01';
+      input.value = available;
+    }
+    label.append(input);
+    form.append(label);
+  }
+  const submit = el('button', 'Salvar pagamento');
+  const cancel = el('button', 'Cancelar');
+  cancel.type = 'button';
+  cancel.onclick = () => dialog.close();
+  form.append(cancel, submit);
+  dialog.append(title, el('p', 'Saldo liberado ' + money(available)), form, status);
+  const operation = crypto.randomUUID();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const data = new FormData(form);
+    submit.disabled = true;
+    status.textContent = '';
+    try {
+      const result = await db.rpc('registrar_pagamento_comissao', {
+        p_comissao_id: row.id, p_valor: Number(data.get('valor')),
+        p_forma_pagamento: data.get('forma'), p_chave_operacao: operation,
+        p_observacao: data.get('observacao') || null
+      });
+      if (result.error) throw new Error(result.error.message);
+      dialog.close();
+      if (selectedModule === 'comissoes') {
+        await show('comissoes');
+        if (selectedModule === 'comissoes') msg('Pagamento registrado.');
+      }
+    } catch (error) {
+      status.textContent = error.message;
+      submit.disabled = false;
+    }
+  };
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+}
+
+function tableFor(key, rows, view, actions) {
+  const columns = Object.keys(rows[0]);
+  const wrap = el('div');
+  wrap.className = 'scroll';
+  const table = el('table');
+  const header = el('tr');
+  if (actions) header.append(el('th', 'Ações'));
+  columns.forEach(column => header.append(el('th', fieldLabel(key, column))));
+  table.append(header);
+  for (const row of rows) {
+    const tr = el('tr');
+    if (actions) {
+      const td = el('td');
+      rowActions(key, row, td, view);
+      tr.append(td);
+    }
+    for (const column of columns) {
+      const value = row[column];
+      const display = ['linha', 'linha_movimentada'].includes(column) ? lineLabel(value)
+        : value === null ? '' : typeof value === 'object' ? JSON.stringify(value)
+        : typeof value === 'boolean' ? (value ? 'Sim' : 'Não') : String(value ?? '');
+      tr.append(el('td', display));
+    }
+    table.append(tr);
+  }
+  wrap.append(table);
+  return wrap;
+}
+
+function exportRows(key, rows) {
+  const columns = Object.keys(rows[0]);
+  const csv = [columns, ...rows.map(row => columns.map(column => row[column]))]
+    .map(row => row.map(value => '"' + String(value ?? '').replace(/^[=+@-]/, "'$&").replaceAll('"', '""') + '"').join(';'))
+    .join('\n');
+  const link = el('a');
+  link.href = URL.createObjectURL(new Blob(['\ufeff', csv], {type: 'text/csv'}));
+  link.download = key + '.csv';
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+const editableRecords = new Set(['galpoes', 'lotes', 'clientes', 'produtos', 'funcionarios', 'perfis']);
+let selectedModule, loadVersion = 0;
+const pageSize = 100;
+
+async function show(key, page = 0) {
+  selectedModule = key;
+  const version = ++loadVersion;
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.module === key));
+  msg('');
+  const view = $('view');
+  const headings = {painel: 'Visão geral', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas'};
+  const manager = profile.perfil === 'gerente';
+  view.replaceChildren(el('h2', manager && key === 'vendas' ? 'Autorizações de desconto' : defs[key]?.[0] || headings[key]));
+  if (key === 'configuracoes') return settings(view);
+  if (key === 'simulador') return simulator(view);
+  if (key === 'painel') return dashboard(view);
+  const admin = profile.perfil === 'administrador';
+  if (!admin && !(access[profile.perfil] || []).includes(key)) return;
+  const canRegister = !['auditoria', 'perfis', 'comissoes'].includes(key) && (admin || (writable[profile.perfil] || []).includes(key));
+  const placeholder = el('p', 'Carregando registros…');
+  view.append(placeholder);
+
+  try {
+    const data = db.from(key).select('*').order('id', {ascending: false})
+      .range(page * pageSize, (page + 1) * pageSize);
+    const stock = key === 'estoque' || key === 'vendas' && !manager
+      ? db.from('estoque_ovos').select('linha,quantidade').order('linha') : null;
+    const plantel = ['mortalidade', 'lotes'].includes(key)
+      ? db.from('ninho_plantel_atual').select('*').order('identificacao') : null;
+    const [result, options, stockResult, plantelResult] = await Promise.all([
+      data, canRegister ? referenceChoices(key) : {}, stock, plantel
+    ]);
+    if (version !== loadVersion) return;
+    placeholder.remove();
+    const failed = [result, stockResult, plantelResult].find(response => response?.error);
+    if (failed) throw new Error(failed.error.message);
+    if (stockResult) {
+      const cards = el('div');
+      cards.className = 'metrics';
+      for (const item of stockResult.data) {
+        const card = el('div', lineLabel(item.linha));
+        card.className = 'metric';
+        card.append(el('h3', Number(item.quantidade).toLocaleString('pt-BR') + ' ovos'));
+        cards.append(card);
+      }
+      view.append(cards);
+    }
+    if (key === 'estoque') view.append(el('p', 'Movimentações manuais em embalagens. Produção aprovada e vendas aprovadas também atualizam o saldo de ovos.'));
+    if (key === 'produtos') view.append(el('p', 'Preço por embalagem. Referências por ovo: Caipira R$ 1,20 (mínimo R$ 1,15) e Reserva Cage Free R$ 1,00 (mínimo R$ 0,95).'));
+    if (plantelResult?.data.length) {
+      view.append(el('h3', 'Plantel por lote'), tableFor('plantel', plantelResult.data, view, false));
+    }
+    if (canRegister) view.append(registerForm(key, options));
+    const rows = result.data.slice(0, pageSize);
+    if (rows.length) {
+      view.append(tableFor(key, rows, view, (key === 'vendas' && manager) ||
+        (admin && (editableRecords.has(key) || ['vendas', 'mortalidade', 'producao', 'recebimentos', 'comissoes'].includes(key)))));
+      const exportButton = el('button', 'Exportar página CSV');
+      exportButton.onclick = () => exportRows(key, rows);
+      view.append(exportButton);
+    } else view.append(el('p', 'Nenhum registro.'));
+    if (page > 0 || result.data.length > pageSize) {
+      const previous = el('button', 'Anterior');
+      const next = el('button', 'Próxima');
+      previous.disabled = page === 0;
+      next.disabled = result.data.length <= pageSize;
+      previous.onclick = () => show(key, page - 1);
+      next.onclick = () => show(key, page + 1);
+      view.append(previous, el('span', 'Página ' + (page + 1)), next);
+    }
+  } catch (error) {
+    if (version !== loadVersion) return;
+    placeholder.remove();
+    msg(error.message);
+  }
+}
+
 async function dashboard(v){if(profile.perfil!=='administrador')return;const now=new Date(),start=now.toISOString().slice(0,7)+'-01',end=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+1,1)).toISOString().slice(0,10);const queries=[db.from('producao').select('ovos_coletados').gte('data',start).lt('data',end).eq('aprovado',true),db.from('vendas').select('valor_total').gte('data',start).lt('data',end).in('status',['aprovado','entregue']),db.from('despesas').select('valor').gte('data',start).lt('data',end),db.from('comissoes').select('valor').eq('status','prevista')];const rs=await Promise.all(queries);if(rs.some(r=>r.error)){msg(rs.find(r=>r.error).error.message);return}const sum=(i,k)=>rs[i].data.reduce((a,b)=>a+Number(b[k]||0),0);const g=el('div');g.className='metrics';for(const [k,n] of [['Ovos aprovados no mês',sum(0,'ovos_coletados')],['Vendas aprovadas no mês',money(sum(1,'valor_total'))],['Despesas registradas no mês',money(sum(2,'valor'))],['Saldo gerencial parcial',money(sum(1,'valor_total')-sum(2,'valor'))],['Comissões previstas (todos os períodos)',money(sum(3,'valor'))]]){const x=el('div',k);x.className='metric';x.append(el('h3',n));g.append(x)}v.append(g,el('p','Saldo parcial: não equivale a lucro líquido contábil. Depende do lançamento integral dos custos.'))}
-function simulator(v){if(profile.perfil!=='administrador')return;const params=[['aves',2500],['postura_pct',86],['perdas_pct',2],['venda_pct',98],['premium_pct',20],['selecao_premium_pct',90],['preco_tradicional',1.08],['preco_premium',1.40],['racao_g_dia',110],['racao_tradicional_kg',2.60],['racao_premium_kg',3.20],['embalagem_por_ovo',0.06],['aluguel',8500],['folha_encargos',8000],['energia_agua',1500],['transporte',1500],['sanidade',500],['manutencao',500],['outros',500],['impostos_pct',6],['comissao_pct',3],['reposicao_mensal',1000],['depreciacao',1000],['juros',0],['capital_giro_dias',45],['investimento',231000]];const f=el('form');f.className='grid';const labels=['Quantidade de aves','Taxa de postura (%)','Perdas na coleta (%)','Venda dos ovos aptos (%)','Aves na linha premium (%)','Seleção premium (%)','Ovo tradicional (R$)','Ovo premium (R$)','Ração por ave (g/dia)','Ração tradicional (R$/kg)','Ração premium (R$/kg)','Embalagem (R$/ovo)','Aluguel (R$/mês)','Folha e encargos (R$/mês)','Energia e água (R$/mês)','Transporte (R$/mês)','Sanidade (R$/mês)','Manutenção (R$/mês)','Outros custos (R$/mês)','Impostos sobre receita (%)','Comissões sobre receita (%)','Reposição (R$/mês)','Depreciação (R$/mês)','Juros (R$/mês)','Capital de giro (dias)','Investimento inicial (R$)'];let group;for(const [k,n] of params){const idx=params.findIndex(x=>x[0]===k);if([0,6,8,12,19,24].includes(idx)){group=el('fieldset');group.append(el('legend',({0:'Plantel e produtividade',6:'Preços de venda',8:'Alimentação e embalagem',12:'Despesas operacionais',19:'Tributos e provisões',24:'Investimento e capital de giro'})[idx]));f.append(group)}const l=el('label',labels[idx]),i=el('input');i.type='number';i.min=0;i.step='any';i.value=n;i.name=k;i.required=true;if(k.endsWith('_pct'))i.max=100;l.append(i);group.append(l)}const out=el('div');out.className='metrics';f.append(el('button','Calcular'));v.append(el('p','Projeção de 30 dias. Não altera a produção nem o financeiro real.'),f,out);f.onsubmit=e=>{e.preventDefault();const p=Object.fromEntries([...new FormData(f)].map(([k,n])=>[k,Number(n)]));const ovos=p.aves*30*p.postura_pct/100*(1-p.perdas_pct/100)*p.venda_pct/100, premium=ovos*p.premium_pct/100*p.selecao_premium_pct/100, receita=(ovos-premium)*p.preco_tradicional+premium*p.preco_premium,racao=p.aves*30*p.racao_g_dia/1000*((1-p.premium_pct/100)*p.racao_tradicional_kg+p.premium_pct/100*p.racao_premium_kg), custos=racao+ovos*p.embalagem_por_ovo+p.aluguel+p.folha_encargos+p.energia_agua+p.transporte+p.sanidade+p.manutencao+p.outros+receita*(p.impostos_pct+p.comissao_pct)/100+p.reposicao_mensal+p.depreciacao+p.juros,lucro=receita-custos;out.replaceChildren();for(const [k,n] of [['Ovos vendidos por dia',Math.round(ovos/30)],['Ovos vendidos por semana',Math.round(ovos/30*7)],['Ovos vendidos por mês',Math.round(ovos)],['Ovos vendidos em 12 meses (ritmo constante)',Math.round(ovos*12)],['Receita',money(receita)],['Ração',money(racao)],['Custos totais',money(custos)],['Lucro líquido estimado',money(lucro)],['Margem líquida estimada',receita?(lucro/receita*100).toFixed(1)+'%':'—'],['Comissões estimadas',money(receita*p.comissao_pct/100)],['Lucro anualizado',money(lucro*12)],['Distância da meta de R$ 30 mil',money(Math.max(0,30000-lucro))],['Distância da meta de R$ 60 mil',money(Math.max(0,60000-lucro))],['Distância da meta de R$ 100 mil',money(Math.max(0,100000-lucro))],['Capital de giro estimado',money(custos*p.capital_giro_dias/30)],['Retorno simples',lucro>0?(p.investimento/lucro).toFixed(1)+' meses':'Sem retorno positivo']]){const x=el('div',k);x.className='metric';x.append(el('h3',n));out.append(x)}const save=el('button','Salvar cenário');save.onclick=async()=>{const r=await db.from('simulacoes').insert({nome:'Cenário '+new Date().toLocaleString('pt-BR'),quantidade_poedeiras:p.aves,parametros:p,resultados:{ovos,receita,racao,custos,lucro}});msg(r.error?r.error.message:'Cenário salvo.');};out.append(save);const print=el('button','Imprimir / salvar PDF');print.onclick=()=>window.print();out.append(print)};f.requestSubmit();}
+function simulator(v){if(profile.perfil!=='administrador')return;const params=[['aves',2500],['postura_pct',86],['perdas_pct',2],['venda_pct',98],['premium_pct',20],['selecao_premium_pct',90],['preco_tradicional',1.00],['preco_premium',1.20],['racao_g_dia',110],['racao_tradicional_kg',2.60],['racao_premium_kg',3.20],['embalagem_por_ovo',0.06],['aluguel',8500],['folha_encargos',8000],['energia_agua',1500],['transporte',1500],['sanidade',500],['manutencao',500],['outros',500],['impostos_pct',6],['comissao_pct',3],['reposicao_mensal',1000],['depreciacao',1000],['juros',0],['capital_giro_dias',45],['investimento',231000]];const f=el('form');f.className='grid';const labels=['Quantidade de aves','Taxa de postura (%)','Perdas na coleta (%)','Venda dos ovos aptos (%)','Aves na linha Caipira (%)','Aproveitamento Caipira (%)','Ovo Reserva Cage Free (R$)','Ovo Caipira (R$)','Ração por ave (g/dia)','Ração Reserva (R$/kg)','Ração Caipira (R$/kg)','Embalagem (R$/ovo)','Aluguel (R$/mês)','Folha e encargos (R$/mês)','Energia e água (R$/mês)','Transporte (R$/mês)','Sanidade (R$/mês)','Manutenção (R$/mês)','Outros custos (R$/mês)','Impostos sobre receita (%)','Comissões sobre receita (%)','Reposição (R$/mês)','Depreciação (R$/mês)','Juros (R$/mês)','Capital de giro (dias)','Investimento inicial (R$)'];let group;for(const [k,n] of params){const idx=params.findIndex(x=>x[0]===k);if([0,6,8,12,19,24].includes(idx)){group=el('fieldset');group.append(el('legend',({0:'Plantel e produtividade',6:'Preços de venda',8:'Alimentação e embalagem',12:'Despesas operacionais',19:'Tributos e provisões',24:'Investimento e capital de giro'})[idx]));f.append(group)}const l=el('label',labels[idx]),i=el('input');i.type='number';i.min=0;i.step='any';i.value=n;i.name=k;i.required=true;if(k.endsWith('_pct'))i.max=100;l.append(i);group.append(l)}const out=el('div');out.className='metrics';f.append(el('button','Calcular'));v.append(el('p','Projeção de 30 dias. Não altera a produção nem o financeiro real.'),f,out);f.onsubmit=e=>{e.preventDefault();const p=Object.fromEntries([...new FormData(f)].map(([k,n])=>[k,Number(n)]));const ovos=p.aves*30*p.postura_pct/100*(1-p.perdas_pct/100)*p.venda_pct/100, premium=ovos*p.premium_pct/100*p.selecao_premium_pct/100, reserva=ovos*(1-p.premium_pct/100), receita=reserva*p.preco_tradicional+premium*p.preco_premium,racao=p.aves*30*p.racao_g_dia/1000*((1-p.premium_pct/100)*p.racao_tradicional_kg+p.premium_pct/100*p.racao_premium_kg), custos=racao+(reserva+premium)*p.embalagem_por_ovo+p.aluguel+p.folha_encargos+p.energia_agua+p.transporte+p.sanidade+p.manutencao+p.outros+receita*(p.impostos_pct+p.comissao_pct)/100+p.reposicao_mensal+p.depreciacao+p.juros,lucro=receita-custos;out.replaceChildren();for(const [k,n] of [['Ovos vendidos por dia',Math.round((reserva+premium)/30)],['Ovos vendidos por semana',Math.round((reserva+premium)/30*7)],['Ovos vendidos por mês',Math.round(reserva+premium)],['Ovos Caipira',Math.round(premium)],['Ovos Reserva',Math.round(reserva)],['Ovos vendidos em 12 meses (ritmo constante)',Math.round((reserva+premium)*12)],['Receita',money(receita)],['Ração',money(racao)],['Custos totais',money(custos)],['Lucro líquido estimado',money(lucro)],['Margem líquida estimada',receita?(lucro/receita*100).toFixed(1)+'%':'—'],['Comissões estimadas',money(receita*p.comissao_pct/100)],['Lucro anualizado',money(lucro*12)],...[30000,60000,100000,150000,200000,300000,400000,500000,750000,1000000].map(meta=>['Distância da meta '+money(meta),money(Math.max(0,meta-lucro))]),['Capital de giro estimado',money(custos*p.capital_giro_dias/30)],['Retorno simples',lucro>0?(p.investimento/lucro).toFixed(1)+' meses':'Sem retorno positivo']]){const x=el('div',k);x.className='metric';x.append(el('h3',n));out.append(x)}const save=el('button','Salvar cenário');save.onclick=async()=>{const r=await db.from('simulacoes').insert({nome:'Cenário '+new Date().toLocaleString('pt-BR'),quantidade_poedeiras:p.aves,parametros:p,resultados:{ovos:reserva+premium,caipira:premium,reserva,receita,racao,custos,lucro}});msg(r.error?r.error.message:'Cenário salvo.');};out.append(save);const print=el('button','Imprimir / salvar PDF');print.onclick=()=>window.print();out.append(print)};f.requestSubmit();}
 const companyFields={nome:'Nome fantasia',razao_social:'Razão social',cnpj:'CNPJ',inscricao_estadual:'Inscrição estadual',endereco:'Endereço',cidade:'Cidade',uf:'UF',cep:'CEP',telefone:'Telefone / WhatsApp',email:'E-mail',site:'Site',responsavel:'Responsável',registro_sanitario:'Registro sanitário',slogan:'Slogan'};
 let company={};
 async function loadCompany(){const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(!r.error&&r.data){company=r.data;document.querySelector('header h1').textContent=(company.nome||'Ninho dos Quatro')+' | Cloud';document.title=(company.nome||'Ninho dos Quatro')+' ERP';if(company.logo&&/^data:image\/(png|jpeg|webp);base64,/.test(company.logo))document.querySelector('header img').src=company.logo;else document.querySelector('header img').src='logo.png';}}
-function editRecord(key,row,v){if(profile.perfil!=='administrador')return;const dialog=el('dialog'),f=el('form');f.className='grid';dialog.append(el('h2','Editar '+defs[key][0]+' #'+row.id),f);for(const spec of defs[key].slice(1)){const [name,type]=spec.split(':');if(!(name in row))continue;const l=el('label',name.replaceAll('_',' ')),i=el('input');i.name=name;i.type=type==='n'?'number':type==='d'?'date':'text';if(type==='n'){i.step=['capacidade','quantidade_inicial','ovos_por_embalagem','galpao_id'].includes(name)?'1':'any';i.min=0;}i.value=row[name]??'';l.append(i);f.append(l)}if('ativo' in row){const l=el('label','Situação'),i=el('select');i.name='ativo';for(const [val,label] of [['true','Ativo'],['false','Inativo']]){const o=el('option',label);o.value=val;i.append(o)}i.value=String(row.ativo);l.append(i);f.append(l)}const cancel=el('button','Cancelar');cancel.type='button';cancel.onclick=()=>dialog.close();f.append(cancel,el('button','Salvar alterações'));f.onsubmit=async e=>{e.preventDefault();const data={};for(const [k,val] of new FormData(f)){const i=f.elements[k];data[k]=k==='ativo'?val==='true':i.type==='number'?(val===''?null:Number(val)):val===''?null:val;}if(!confirm('Confirmar alteração deste cadastro?'))return;const r=await db.from(key).update(data).eq('id',row.id).select('id').single();if(r.error){dialog.querySelector('.editmsg').textContent=r.error.message;return}dialog.close();await show(key);msg('Cadastro atualizado.');};const status=el('p');status.className='editmsg';dialog.append(status);document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();}
+function editRecord(key,row,v){if(profile.perfil!=='administrador')return;const dialog=el('dialog'),f=el('form');f.className='grid';dialog.append(el('h2','Editar '+defs[key][0]+' #'+row.id),f);for(const spec of defs[key].slice(1)){const [name,type]=spec.split(':');if(!(name in row)||(key==='vendas'&&!['quantidade','preco_unitario','data_entrega','desconto_motivo'].includes(name)))continue;const l=el('label',fieldLabel(key,name)),i=moduleInput(key,name,type);
+if(name==='perfil'){const select=el('select');select.name=name;for(const role of ['administrador','gerente','comercial','producao','financeiro','logistica'])addOption(select,role,role);select.value=row[name];l.append(select);f.append(l);continue;}
+i.required = i.required && row[name] !== null;
+if(name==='linha'){const current=String(row[name]??'');if(![...i.options].some(option=>option.value===current))addOption(i,current,lineLabel(current)||'Sem linha');}
+if(name==='comissao_percentual'){i.max=100;i.step='0.01';i.required=true;}
+i.value=row[name]??'';l.append(i);f.append(l)}if('ativo' in row){const l=el('label','Situação'),i=el('select');i.name='ativo';for(const [val,label] of [['true','Ativo'],['false','Inativo']]){const o=el('option',label);o.value=val;i.append(o)}i.value=String(row.ativo);l.append(i);f.append(l)}const cancel=el('button','Cancelar');cancel.type='button';cancel.onclick=()=>dialog.close();f.append(cancel,el('button','Salvar alterações'));f.onsubmit=async e=>{e.preventDefault();const data={};for(const [k,val] of new FormData(f)){const i=f.elements[k];data[k]=k==='ativo'?val==='true':i.type==='number'?(val===''?null:Number(val)):val===''?null:val;}if(!confirm('Confirmar alteração deste cadastro?'))return;let query=db.from(key).update(data).eq('id',row.id);if(key==='vendas')query=query.eq('status','pendente');const r=await query.select('id').single();if(r.error){dialog.querySelector('.editmsg').textContent=r.error.message;return}dialog.close();await show(key);msg('Cadastro atualizado.');};const status=el('p');status.className='editmsg';dialog.append(status);document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();}
 async function settings(v){if(profile.perfil!=='administrador')return;const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(r.error){v.append(el('p','Execute primeiro a migração SQL 3.1 no Supabase. '+r.error.message));return}const f=el('form');f.className='grid';let logo=r.data?.logo||null;for(const [k,label] of Object.entries(companyFields)){const l=el('label',label),i=el('input');i.name=k;i.value=r.data?.[k]||'';if(k==='nome')i.required=true;l.append(i);f.append(l)}const l=el('label','Logomarca (PNG, JPG ou WebP, até 1 MB)'),file=el('input'),preview=el('img');preview.className='logoPreview';preview.src=logo||'logo.png';file.type='file';file.accept='image/png,image/jpeg,image/webp';l.append(file,preview);f.append(l);file.onchange=()=>{const x=file.files[0];if(!x)return;if(x.size>1048576||!['image/png','image/jpeg','image/webp'].includes(x.type)){msg('Imagem inválida ou maior que 1 MB.');file.value='';return}const reader=new FileReader();reader.onload=()=>{logo=reader.result;preview.src=logo};reader.readAsDataURL(x)};const reset=el('button','Restaurar logo original');reset.type='button';reset.onclick=()=>{logo=null;preview.src='logo.png';file.value=''};f.append(reset,el('button','Salvar dados da empresa'));f.onsubmit=async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));const res=await db.from('empresa_config').upsert({id:1,...data,logo}).select('id').single();if(res.error)return msg(res.error.message);await loadCompany();msg('Configurações salvas na nuvem.');};v.append(el('p','Dados compartilhados entre os usuários. Somente administradores podem alterar.'),f,el('h2','Correção de cadastros'));for(const key of ['galpoes','lotes','clientes','produtos','funcionarios']){const b=el('button','Editar '+defs[key][0]);b.onclick=()=>show(key);v.append(b)}}
-start().catch(e=>msg(e.message));
+if (db) {
+  start().catch(error => msg(error.message));
+} else {
+  $('auth').querySelector('button').disabled = true;
+  msg('Configure a URL e a chave pública do projeto de teste em config.js.');
+}

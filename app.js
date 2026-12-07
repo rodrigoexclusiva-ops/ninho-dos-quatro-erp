@@ -205,7 +205,7 @@ async function completeAction(key, action, feedback) {
   }
 }
 
-function rowActions(key, row, container, view) {
+function rowActions(key, row, container) {
   const admin = profile.perfil === 'administrador';
   const manager = profile.perfil === 'gerente';
   const add = (label, action) => {
@@ -242,7 +242,7 @@ function rowActions(key, row, container, view) {
       add('Autorizar desconto', () => decide(true));
       add('Recusar desconto', () => decide(false));
     }
-    if (admin) add('Editar condições', () => editRecord(key, row, view));
+    if (admin || canEditOwnOrder(row)) add('Editar condições', () => editRecord(key, row));
     if (admin && (!exceptional || row.desconto_decisao === 'autorizado')) {
       add('Aprovar venda', async () => {
         if (confirm('Aprovar a venda e baixar os ovos do estoque?')) {
@@ -314,7 +314,7 @@ function rowActions(key, row, container, view) {
       Number(row.valor_liberado) > Number(row.valor_pago)) {
     add('Registrar pagamento', () => commissionPayment(row));
   }
-  if (editableRecords.has(key)) add('Editar', () => editRecord(key, row, view));
+  if (editableRecords.has(key)) add('Editar', () => editRecord(key, row));
 }
 
 function commissionPayment(row) {
@@ -380,7 +380,7 @@ function commissionPayment(row) {
   dialog.showModal();
 }
 
-function tableFor(key, rows, view, actions, authorNames = new Map()) {
+function tableFor(key, rows, actions, authorNames = new Map()) {
   const columns = Object.keys(rows[0]);
   const wrap = el('div');
   wrap.className = 'scroll';
@@ -393,7 +393,7 @@ function tableFor(key, rows, view, actions, authorNames = new Map()) {
     const tr = el('tr');
     if (actions) {
       const td = el('td');
-      rowActions(key, row, td, view);
+      rowActions(key, row, td);
       tr.append(td);
     }
     for (const column of columns) {
@@ -726,11 +726,11 @@ async function show(key, page = 0, teamResult) {
     if (key === 'estoque') view.append(el('p', 'Movimentações manuais em embalagens. Produção aprovada e vendas aprovadas também atualizam o saldo de ovos.'));
     if (key === 'produtos') view.append(el('p', 'Preço por embalagem. Referências por ovo: Caipira R$ 1,20 (mínimo R$ 1,15) e Reserva Cage Free R$ 1,00 (mínimo R$ 0,95).'));
     if (plantelResult?.data.length) {
-      view.append(el('h3', 'Plantel por lote'), tableFor('plantel', plantelResult.data, view, false));
+      view.append(el('h3', 'Plantel por lote'), tableFor('plantel', plantelResult.data, false));
     }
     if (canRegister) view.append(registerForm(key, options));
     if (rows.length) {
-      view.append(tableFor(key, rows, view, (key === 'vendas' && manager) ||
+      view.append(tableFor(key, rows, (key === 'vendas' && (manager || profile.perfil === 'comercial')) ||
         (admin && (editableRecords.has(key) || ['vendas', 'mortalidade', 'producao', 'recebimentos', 'comissoes'].includes(key))),
         authorNames));
       const exportButton = el('button', 'Exportar página CSV');
@@ -758,12 +758,109 @@ function simulator(v){if(profile.perfil!=='administrador')return;const params=[[
 const companyFields={nome:'Nome fantasia',razao_social:'Razão social',cnpj:'CNPJ',inscricao_estadual:'Inscrição estadual',endereco:'Endereço',cidade:'Cidade',uf:'UF',cep:'CEP',telefone:'Telefone / WhatsApp',email:'E-mail',site:'Site',responsavel:'Responsável',registro_sanitario:'Registro sanitário',slogan:'Slogan'};
 let company={};
 async function loadCompany(){const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(!r.error&&r.data){company=r.data;document.querySelector('header h1').textContent=(company.nome||'Ninho dos Quatro')+' | Cloud';document.title=(company.nome||'Ninho dos Quatro')+' ERP';if(company.logo&&/^data:image\/(png|jpeg|webp);base64,/.test(company.logo))document.querySelector('header img').src=company.logo;else document.querySelector('header img').src='logo.png';}}
-function editRecord(key,row,v){if(profile.perfil!=='administrador')return;const dialog=el('dialog'),f=el('form');f.className='grid';dialog.append(el('h2','Editar '+defs[key][0]+' #'+row.id),f);for(const spec of defs[key].slice(1)){const [name,type]=spec.split(':');if(!(name in row)||(key==='vendas'&&!['quantidade','preco_unitario','data_entrega','desconto_motivo'].includes(name)))continue;const l=el('label',fieldLabel(key,name)),i=moduleInput(key,name,type);
-if(name==='perfil'){const select=el('select');select.name=name;select.disabled=key==='perfis'&&String(row.id)===String(user.id);for(const role of ['administrador','gerente','comercial','producao','financeiro','logistica'])addOption(select,role,role);select.value=row[name];l.append(select);f.append(l);continue;}
-i.required = i.required && row[name] !== null;
-if(name==='linha'){const current=String(row[name]??'');if(![...i.options].some(option=>option.value===current))addOption(i,current,lineLabel(current)||'Sem linha');}
-if(name==='comissao_percentual'){i.max=100;i.step='0.01';i.required=true;}
-i.value=row[name]??'';l.append(i);f.append(l)}if('ativo' in row&&key!=='perfis'){const l=el('label','Situação'),i=el('select');i.name='ativo';for(const [val,label] of [['true','Ativo'],['false','Inativo']]){const o=el('option',label);o.value=val;i.append(o)}i.value=String(row.ativo);l.append(i);f.append(l)}const cancel=el('button','Cancelar');cancel.type='button';cancel.onclick=()=>dialog.close();f.append(cancel,el('button','Salvar alterações'));f.onsubmit=async e=>{e.preventDefault();const data={};for(const [k,val] of new FormData(f)){const i=f.elements[k];data[k]=k==='ativo'?val==='true':i.type==='number'?(val===''?null:Number(val)):val===''?null:val;}if(!confirm('Confirmar alteração deste cadastro?'))return;let query=db.from(key).update(data).eq('id',row.id);if(key==='vendas')query=query.eq('status','pendente');const r=await query.select('id').single();if(r.error){dialog.querySelector('.editmsg').textContent=r.error.message;return}dialog.close();await show(key);msg('Cadastro atualizado.');};const status=el('p');status.className='editmsg';dialog.append(status);document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();}
+const orderFields = ['quantidade', 'preco_unitario', 'data_entrega', 'desconto_motivo'];
+
+function canEditOwnOrder(row) {
+  return profile.perfil === 'comercial' && row.status === 'pendente'
+    && String(row.vendedor_id) === String(user.id);
+}
+
+function editRecord(key, row) {
+  const admin = profile.perfil === 'administrador';
+  const ownOrder = key === 'vendas' && canEditOwnOrder(row);
+  if (!admin && !ownOrder) return;
+  const dialog = el('dialog');
+  const form = el('form');
+  form.className = 'grid';
+  const title = key === 'vendas' ? 'Editar pedido #' : 'Editar ' + defs[key][0] + ' #';
+  dialog.append(el('h2', title + row.id), form);
+  for (const spec of defs[key].slice(1)) {
+    const [name, type] = spec.split(':');
+    if (!(name in row) || key === 'vendas' && !orderFields.includes(name)) continue;
+    const label = el('label', fieldLabel(key, name));
+    const input = name === 'perfil' ? el('select') : moduleInput(key, name, type);
+    if (name === 'perfil') {
+      input.name = name;
+      input.disabled = key === 'perfis' && String(row.id) === String(user.id);
+      for (const [value, label] of Object.entries(teamRoles)) addOption(input, value, label);
+    }
+    input.required = input.required && row[name] !== null;
+    if (name === 'linha') {
+      const current = String(row[name] ?? '');
+      if (![...input.options].some(option => option.value === current)) {
+        addOption(input, current, lineLabel(current) || 'Sem linha');
+      }
+    }
+    if (name === 'comissao_percentual') {
+      input.max = 100;
+      input.step = '0.01';
+      input.required = true;
+    }
+    input.value = row[name] ?? '';
+    label.append(input);
+    form.append(label);
+  }
+  if ('ativo' in row && key !== 'perfis') {
+    const label = el('label', 'Situação');
+    const select = el('select');
+    select.name = 'ativo';
+    addOption(select, 'true', 'Ativo');
+    addOption(select, 'false', 'Inativo');
+    select.value = String(row.ativo);
+    label.append(select);
+    form.append(label);
+  }
+  const status = el('p');
+  status.className = 'editmsg';
+  status.setAttribute('role', 'status');
+  const cancel = el('button', 'Cancelar');
+  cancel.type = 'button';
+  cancel.onclick = () => dialog.close();
+  const save = el('button', 'Salvar alterações');
+  form.append(cancel, save);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const data = {};
+    for (const [name, value] of new FormData(form)) {
+      const input = form.elements[name];
+      data[name] = name === 'ativo' ? value === 'true'
+        : value === '' ? null : input.type === 'number' ? Number(value) : value;
+    }
+    save.disabled = true;
+    status.textContent = '';
+    try {
+      let result;
+      if (key === 'vendas') {
+        const expected = Object.fromEntries(orderFields.map(name => [name, row[name]]));
+        result = await db.rpc('ninho_editar_pedido_pendente', {
+          p_venda_id: row.id,
+          p_quantidade: data.quantidade,
+          p_preco_unitario: data.preco_unitario,
+          p_data_entrega: data.data_entrega,
+          p_motivo: data.desconto_motivo,
+          p_esperado: expected
+        });
+      } else {
+        if (!confirm('Confirmar alteração deste cadastro?')) return;
+        result = await db.from(key).update(data).eq('id', row.id).select('id').single();
+      }
+      if (result.error) throw new Error(result.error.message);
+      dialog.close();
+      if (selectedModule === key) {
+        await show(key);
+        if (selectedModule === key) msg(key === 'vendas' ? 'Pedido atualizado.' : 'Cadastro atualizado.');
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      save.disabled = false;
+    }
+  };
+  dialog.append(status);
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+}
 async function settings(v){if(profile.perfil!=='administrador')return;const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(r.error){v.append(el('p','Execute primeiro a migração SQL 3.1 no Supabase. '+r.error.message));return}const f=el('form');f.className='grid';let logo=r.data?.logo||null;for(const [k,label] of Object.entries(companyFields)){const l=el('label',label),i=el('input');i.name=k;i.value=r.data?.[k]||'';if(k==='nome')i.required=true;l.append(i);f.append(l)}const l=el('label','Logomarca (PNG, JPG ou WebP, até 1 MB)'),file=el('input'),preview=el('img');preview.className='logoPreview';preview.src=logo||'logo.png';file.type='file';file.accept='image/png,image/jpeg,image/webp';l.append(file,preview);f.append(l);file.onchange=()=>{const x=file.files[0];if(!x)return;if(x.size>1048576||!['image/png','image/jpeg','image/webp'].includes(x.type)){msg('Imagem inválida ou maior que 1 MB.');file.value='';return}const reader=new FileReader();reader.onload=()=>{logo=reader.result;preview.src=logo};reader.readAsDataURL(x)};const reset=el('button','Restaurar logo original');reset.type='button';reset.onclick=()=>{logo=null;preview.src='logo.png';file.value=''};f.append(reset,el('button','Salvar dados da empresa'));f.onsubmit=async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));const res=await db.from('empresa_config').upsert({id:1,...data,logo}).select('id').single();if(res.error)return msg(res.error.message);await loadCompany();msg('Configurações salvas na nuvem.');};v.append(el('p','Dados compartilhados entre os usuários. Somente administradores podem alterar.'),f,el('h2','Correção de cadastros'));for(const key of ['galpoes','lotes','clientes','produtos','funcionarios']){const b=el('button','Editar '+defs[key][0]);b.onclick=()=>show(key);v.append(b)}}
 if (db) {
   const opening = openingUrl.searchParams.get('ativar') === '1' ? activateTeamAccount(openingUrl) : start();

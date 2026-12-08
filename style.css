@@ -25,3 +25,6 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 }
 .rearing-feed tfoot { font-weight: 700; }
 .rearing-lot-actions { grid-column: 1 / -1; }
+
+.reversal-confirmation { display: flex; gap: 8px; margin: 12px 0; align-items: baseline; }
+.reversal-confirmation input { width: auto; margin: 0; }

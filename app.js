@@ -298,6 +298,101 @@ async function completeAction(key, action, feedback) {
   }
 }
 
+const reversibleModules = new Set([
+  'vendas', 'recebimentos', 'comissoes', 'estoque', 'producao',
+  'mortalidade', 'racao', 'despesas', 'investimentos'
+]);
+
+async function launchReversal(key, row) {
+  const lookup = await db.rpc('ninho_previa_estorno', { p_modulo: key, p_id: row.id });
+  if (selectedModule !== key) return;
+  if (lookup.error) {
+    msg(lookup.error.code === 'PGRST202' ? 'Instale a atualização de estornos no Supabase.' : lookup.error.message);
+    return;
+  }
+  const preview = lookup.data;
+  const dialog = el('dialog');
+  const form = el('form');
+  const effects = el('ul');
+  const count = value => Number(value).toLocaleString('pt-BR');
+  for (const [label, value] of [['Caipira', preview.caipira], ['Reserva Cage Free', preview.cage_free]]) {
+    if (Number(value)) effects.append(el('li', label + ' · ' + (value > 0 ? '+' : '') + count(value) + ' ovos no sistema'));
+  }
+  if (preview.aves > 0) effects.append(el('li', '+' + count(preview.aves) + ' aves no plantel registrado'));
+  if (preview.recebimentos > 0) effects.append(el('li', count(preview.recebimentos) + ' recebimento(s) vinculado(s) serão cancelados'));
+  if (preview.recebido > 0) effects.append(el('li', money(preview.recebido) + ' em recebimentos confirmados a estornar'));
+  if (preview.pago > 0) effects.append(el('li', money(preview.pago) + ' em pagamentos registrados a estornar'));
+  if (preview.comissao > 0 && key !== 'recebimentos') effects.append(el('li', 'Comissão vinculada de ' + money(preview.comissao) + ' será cancelada'));
+  if (key === 'recebimentos' && preview.pago > 0) effects.append(el('li', 'Os pagamentos da comissão vinculada serão estornados, e a comissão será recalculada com as parcelas restantes.'));
+  const reasonLabel = el('label', 'Motivo do cancelamento');
+  const reason = el('input');
+  reason.required = true;
+  reason.maxLength = 500;
+  reasonLabel.append(reason);
+  const confirmation = el('label');
+  const checked = el('input');
+  checked.type = 'checkbox';
+  checked.required = true;
+  confirmation.className = 'reversal-confirmation';
+  confirmation.append(checked, 'Conferi os efeitos. Quando aplicável, confirmei o saldo físico e os acertos de valores reais fora do ERP.');
+  const close = el('button', 'Voltar');
+  close.type = 'button';
+  close.onclick = () => dialog.close();
+  const submit = el('button', 'Confirmar estorno');
+  const error = el('p');
+  error.className = 'editmsg';
+  error.setAttribute('role', 'alert');
+  form.append(reasonLabel, confirmation, error, close, submit);
+  dialog.append(el('h2', 'Cancelar lançamento nº ' + row.id), effects,
+    el('p', 'O registro será preservado no histórico de cancelamentos.'), form);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = close.disabled = true;
+    error.textContent = '';
+    try {
+      const result = await db.rpc('ninho_estornar_lancamento', {
+        p_modulo: key, p_id: row.id, p_motivo: reason.value.trim(),
+        p_versao: preview.versao, p_conferido: checked.checked
+      });
+      if (result.error) throw new Error(result.error.message);
+      dialog.close();
+      if (selectedModule === key) {
+        await show(key);
+        if (selectedModule === key) msg('Lançamento cancelado. Estorno registrado no histórico.');
+      }
+    } catch (failure) {
+      error.textContent = failure.message;
+      submit.disabled = close.disabled = false;
+    }
+  };
+}
+
+function reversalHistory(key) {
+  const panel = el('details');
+  const list = el('div');
+  panel.append(el('summary', 'Últimos cancelamentos'), list);
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open) return;
+    list.textContent = 'Carregando…';
+    const {data, error} = await db.from('ninho_estornos')
+      .select('registro_id,motivo,registrado_em')
+      .eq('modulo', key).order('registrado_em', {ascending: false}).limit(15);
+    if (error) {
+      list.textContent = 'Histórico de estornos indisponível.';
+    } else if (!data.length) {
+      list.textContent = 'Nenhum lançamento cancelado por este procedimento.';
+    } else {
+      list.replaceChildren(...data.map(row => el('p', 'Nº ' + row.registro_id + ' · Cancelado · '
+        + new Date(row.registrado_em).toLocaleString('pt-BR') + ' · ' + row.motivo)));
+    }
+  });
+  return panel;
+}
+
 function rowActions(key, row, container) {
   const admin = profile.perfil === 'administrador';
   const manager = profile.perfil === 'gerente';
@@ -352,16 +447,8 @@ function rowActions(key, row, container) {
       }
     });
   }
-  if (key === 'vendas' && ['pendente', 'aprovado'].includes(row.status)) {
-    add('Cancelar venda', async () => {
-      const reason = window.prompt('Motivo do cancelamento');
-      if (reason === null) return;
-      const returned = row.status === 'aprovado' && confirm('Confirma que os ovos já retornaram fisicamente ao estoque?');
-      if (row.status === 'aprovado' && !returned) return;
-      await completeAction(key, () => db.rpc('ninho_cancelar_venda', {
-        p_venda_id: row.id, p_motivo: reason, p_devolvido: returned
-      }), 'Venda cancelada.');
-    });
+  if (reversibleModules.has(key) && !['cancelado', 'cancelada'].includes(row.status)) {
+    add(key === 'vendas' ? 'Cancelar venda' : 'Cancelar lançamento', () => launchReversal(key, row));
   }
   if (key === 'mortalidade' && (!row.aprovado || !row.motivo?.trim())) {
     add(row.motivo?.trim() ? 'Editar motivo' : 'Informar motivo', async () => {
@@ -474,7 +561,10 @@ function commissionPayment(row) {
 }
 
 function recordColumns(key, row) {
-  return Object.keys(row).filter(column => column !== 'id' || !personRecords.has(key));
+  return Object.keys(row).filter(column =>
+    (column !== 'id' || !personRecords.has(key))
+    && !['linha_estornavel', 'ovos_estornaveis'].includes(column));
+
 }
 
 function personName(value, name) {
@@ -863,12 +953,13 @@ async function show(key, page = 0, teamResult) {
     if (canRegister) view.append(registerForm(key, options));
     if (rows.length) {
       view.append(tableFor(key, rows, (key === 'vendas' && (manager || profile.perfil === 'comercial')) ||
-        (admin && (editableRecords.has(key) || ['vendas', 'mortalidade', 'producao', 'recebimentos', 'comissoes'].includes(key))),
+        (admin && (editableRecords.has(key) || reversibleModules.has(key))),
         people));
       const exportButton = el('button', 'Exportar página CSV');
       exportButton.onclick = () => exportRows(key, rows, people);
       view.append(exportButton);
     } else view.append(el('p', 'Nenhum registro.'));
+    if (admin && reversibleModules.has(key)) view.append(reversalHistory(key));
     if (page > 0 || result.data.length > pageSize) {
       const previous = el('button', 'Anterior');
       const next = el('button', 'Próxima');

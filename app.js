@@ -350,19 +350,20 @@ const reversibleModules = new Set([
   'mortalidade', 'racao', 'despesas', 'investimentos'
 ]);
 
-const testDataModules = new Set([
+const deletableModules = new Set([
   ...reversibleModules, 'clientes', 'produtos', 'galpoes', 'lotes', 'funcionarios'
 ]);
 
-async function testDataDialog(key, id) {
+async function deleteRecordDialog(key, id, name = '') {
+  if (profile?.perfil !== 'administrador' || !deletableModules.has(key)) return;
   const lookup = await db.rpc('ninho_previa_teste', { p_modulo: key, p_id: id });
   if (selectedModule !== key) return;
   if (lookup.error) {
-    msg(lookup.error.code === 'PGRST202' ? 'Instale a atualização de dados de teste no Supabase.' : lookup.error.message);
+    msg(lookup.error.code === 'PGRST202' ? 'Aplique a atualização de exclusão administrativa no Supabase.' : lookup.error.message);
     return;
   }
-  const { marcado, versao, efeitos } = lookup.data;
-  const code = (marcado ? 'APAGAR ' : 'TESTE ') + id;
+  const { versao, efeitos } = lookup.data;
+  const code = 'APAGAR ' + id;
   const dialog = el('dialog');
   const form = el('form');
   const label = el('label', 'Digite ' + code + ' para confirmar');
@@ -379,14 +380,14 @@ async function testDataDialog(key, id) {
   const close = el('button', 'Voltar');
   close.type = 'button';
   close.onclick = () => dialog.close();
-  const submit = el('button', marcado ? 'Apagar definitivamente' : 'Marcar como teste');
+  const submit = el('button', 'Excluir definitivamente');
   const error = el('p');
   error.className = 'editmsg';
   error.setAttribute('role', 'alert');
   form.append(confirmation, label, error, close, submit);
-  dialog.append(el('h2', (marcado ? 'Apagar teste nº ' : 'Marcar como teste nº ') + id),
-    el('p', marcado ? 'A exclusão é permanente. O registro e seus eventos individuais serão removidos do ERP.'
-      : 'Use esta opção somente para registros fictícios. Para um lançamento real, use Cancelar lançamento.'));
+  dialog.append(el('h2', 'Excluir registro nº ' + id));
+  if (name) dialog.append(el('p',name));
+  dialog.append(el('p','A exclusão é permanente e deve ser usada somente para registros fictícios. Para lançamentos reais, use a opção de cancelamento correspondente.'));
   if (efeitos) {
     const impact = el('ul');
     const count = n => Number(n).toLocaleString('pt-BR');
@@ -412,18 +413,15 @@ async function testDataDialog(key, id) {
     }
     submit.disabled = close.disabled = true;
     try {
-      const {error: failure} = await db.rpc(marcado ? 'ninho_apagar_teste' : 'ninho_marcar_teste', {
-        p_modulo: key, p_id: id, p_versao: versao, p_confirmacao: code
+      const {error: failure} = await db.rpc('ninho_excluir_registro', {
+        p_modulo: key, p_id: id, p_versao: versao, p_confirmacao: code, p_ficticio: check.checked
       });
-      if (failure) throw new Error(failure.message);
+      if (failure) throw new Error(failure.code === 'PGRST202'
+        ? 'Aplique a atualização de exclusão administrativa no Supabase.' : failure.message);
       dialog.close();
       if (selectedModule !== key) return;
-      if (marcado) {
-        await show(key);
-        if (selectedModule === key) msg('Dados fictícios apagados.');
-      } else {
-        await testDataDialog(key, id);
-      }
+      await show(key);
+      if (selectedModule === key) msg('Registro fictício excluído.');
     } catch (failure) {
       error.textContent = failure.message;
       submit.disabled = close.disabled = false;
@@ -532,8 +530,8 @@ function reversalHistory(key) {
         const item = el('p', 'Nº ' + row.registro_id + ' · ');
         item.append(cancellationBadge(), ' · '
           + new Date(row.registrado_em).toLocaleString('pt-BR') + ' · ' + row.motivo);
-        const button = el('button', 'Dados de teste');
-        button.onclick = () => testDataDialog(key, row.registro_id);
+        const button = el('button', 'Excluir');
+        button.onclick = () => deleteRecordDialog(key, row.registro_id);
         item.append(button);
         return item;
       }));
@@ -813,7 +811,7 @@ function rowActions(key, row, container) {
   }
   if (key === 'clientes' && 'tipo_pessoa' in row) add('Ver cadastro', () => viewClientDetails(row));
   if (!admin) return;
-  if (testDataModules.has(key)) add('Dados de teste', () => testDataDialog(key, row.id));
+  if (deletableModules.has(key)) add('Excluir', () => deleteRecordDialog(key, row.id, row.nome || row.identificacao || row.descricao));
   if (key === 'producao' && row.aprovado && Number(row.racao_consumida_kg) > 0) {
     add('Custo da ração', () => collectionFeedCost(row));
   }
@@ -3849,9 +3847,9 @@ function companyCostsPanel(advanced = false) {
         const cancel = el('button','Cancelar lançamento');
         cancel.onclick = () => launchReversal('despesas',item);
         actions.append(cancel);
-        const test = el('button','Dados de teste');
-        test.onclick = () => testDataDialog('despesas',item.id);
-        actions.append(test);
+        const remove = el('button','Excluir');
+        remove.onclick = () => deleteRecordDialog('despesas',item.id,item.descricao);
+        actions.append(remove);
       }
       const classify = el('button','Classificar');
       classify.onclick = () => costActionDialog(item,false,load);

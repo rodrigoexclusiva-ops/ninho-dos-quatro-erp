@@ -2769,10 +2769,25 @@ const clientFrequencies = {semanal:'Semanal',quinzenal:'Quinzenal',mensal:'Mensa
 const clientStates = Object.fromEntries('AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'
   .split(' ').map(state=>[state,state]));
 
+const clientCompanyFields = ['nome_fantasia','segmento_empresa','inscricao_estadual','inscricao_municipal',
+  'contato_financeiro_cliente','email_faturamento'];
+const clientExtraFields = ['nome_preferido','segmento_empresa','inscricao_estadual','inscricao_municipal',
+  'contato_financeiro_cliente','email_faturamento','referencia_entrega'];
+const clientSegments = {mercado:'Mercado / supermercado',mercearia:'Mercearia',sacolao:'Sacolão / hortifruti',
+  padaria:'Padaria',restaurante:'Restaurante',distribuidor:'Distribuidor',outro:'Outro'};
+
 const clientGroups = [
   ['Identificação', [
     ['tipo_pessoa','Tipo de pessoa',clientPersonTypes], ['nome','Nome completo / razão social'],
-    ['documento','Documento'], ['nome_fantasia','Nome fantasia'], ['categoria','Categoria']
+    ['documento','Documento'], ['nome_preferido','Como prefere ser chamado'],
+    ['nome_fantasia','Nome fantasia'], ['categoria','Categoria']
+  ]],
+  ['Dados da empresa e faturamento', [
+    ['segmento_empresa','Segmento da empresa',clientSegments],
+    ['inscricao_estadual','Inscrição estadual (ou Isento)'],
+    ['inscricao_municipal','Inscrição municipal'],
+    ['contato_financeiro_cliente','Contato financeiro'],
+    ['email_faturamento','E-mail para faturamento','email']
   ]],
   ['Contato', [
     ['responsavel_contato','Pessoa de contato'], ['telefone','Telefone','tel'],
@@ -2781,7 +2796,8 @@ const clientGroups = [
   ['Endereço e entrega', [
     ['cep','CEP'], ['endereco','Endereço'], ['numero','Número'],
     ['complemento','Complemento'], ['bairro','Bairro'], ['cidade','Cidade'],
-    ['uf','UF',clientStates], ['preferencia_entrega','Preferência de entrega']
+    ['uf','UF',clientStates], ['referencia_entrega','Ponto de referência'],
+    ['preferencia_entrega','Dias e horários de entrega']
   ]],
   ['Perfil de compra', [
     ['modalidade_compra','Modalidade de compra',clientPurchaseTypes],
@@ -2822,18 +2838,24 @@ function clientFilterForm() {
   return form;
 }
 
-function detailedClientForm(row, onSave) {
+function detailedClientForm(row, onSave, expanded = row && 'segmento_empresa' in row) {
   const form = el('form');
   form.className = 'grid client-form';
   const controls = {};
   const labels = {};
   const maxLengths = {nome_fantasia:120,responsavel_contato:120,whatsapp:40,numero:30,
-    bairro:100,complemento:120,cep:20,preferencia_entrega:160,observacoes:1000};
+    bairro:100,complemento:120,cep:20,preferencia_entrega:160,observacoes:1000,
+    nome_preferido:120,inscricao_estadual:40,inscricao_municipal:40,contato_financeiro_cliente:120,
+    email_faturamento:254,referencia_entrega:160};
+  let companyGroup;
 
   for (const [title,fields] of clientGroups) {
+    const available = fields.filter(([name])=>expanded || !clientExtraFields.includes(name));
+    if (!available.length) continue;
     const group = el('fieldset');
     group.append(el('legend',title));
-    for (const [name,text,type = 'text'] of fields) {
+    if (available[0][0]==='segmento_empresa') companyGroup = group;
+    for (const [name,text,type = 'text'] of available) {
       const label = el('label');
       const caption = el('span',text);
       const control = el(typeof type === 'object' ? 'select' : type === 'textarea' ? 'textarea' : 'input');
@@ -2847,7 +2869,9 @@ function detailedClientForm(row, onSave) {
       }
       control.value = row?.[name] ?? '';
       if (name in maxLengths) control.maxLength = maxLengths[name];
-      if (name==='preferencia_entrega') control.placeholder='Ex. receber na terça-feira de manhã';
+      if (name==='preferencia_entrega') control.placeholder='Ex. terças e quintas, das 8h às 11h';
+      if (name==='referencia_entrega') control.placeholder='Ex. entrada de cargas pela lateral';
+      if (name==='cep') control.inputMode = 'numeric';
       label.append(caption,control);
       group.append(label);
       controls[name] = control;
@@ -2864,7 +2888,10 @@ function detailedClientForm(row, onSave) {
     const purchase = controls.modalidade_compra.value;
     labels.nome.caption.textContent = company ? 'Razão social' : controls.tipo_pessoa.value==='fisica' ? 'Nome completo' : 'Nome completo / razão social';
     labels.documento.caption.textContent = company ? 'CNPJ' : controls.tipo_pessoa.value==='fisica' ? 'CPF' : 'Documento';
-    visible('nome_fantasia',company);
+    for (const field of clientCompanyFields) if (controls[field]) visible(field,company);
+    if (companyGroup) companyGroup.hidden = !company;
+    if (controls.nome_preferido) visible('nome_preferido',controls.tipo_pessoa.value==='fisica');
+    controls.documento.inputMode = company ? 'text' : 'numeric';
     visible('frequencia_compra',['recorrente','assinatura'].includes(purchase));
     visible('inicio_assinatura',purchase==='assinatura');
   };
@@ -2905,15 +2932,16 @@ function detailedClientForm(row, onSave) {
   return form;
 }
 
-function newClientPanel() {
+function newClientPanel(expanded, open) {
   const panel = el('details');
   panel.className = 'investment-box';
+  panel.open = open;
   panel.append(el('summary','Novo cliente'),detailedClientForm(null,async()=>{
     if (selectedModule === 'clientes') {
       await show('clientes');
       if (selectedModule === 'clientes') msg('Cliente cadastrado.');
     }
-  }));
+  },expanded));
   return panel;
 }
 
@@ -2940,6 +2968,8 @@ function viewClientDetails(row) {
     const list = el('dl');
     for (const [name,label,type] of fields) {
       if (name === 'nome' || !row[name]) continue;
+      if (clientCompanyFields.includes(name) && row.tipo_pessoa==='fisica') continue;
+      if (name==='nome_preferido' && row.tipo_pessoa==='juridica') continue;
       const labelToUse = name==='documento'
         ? (row.tipo_pessoa==='juridica' ? 'CNPJ' : row.tipo_pessoa==='fisica' ? 'CPF' : label) : label;
       const value = typeof type==='object' ? type[row[name]] : type==='date' ? investmentDate(row[name]) : row[name];
@@ -3024,8 +3054,10 @@ async function show(key, page = 0, teamResult) {
       ? db.from('estoque_ovos').select('linha,quantidade').order('linha') : null;
     const plantel = ['mortalidade', 'lotes'].includes(key)
       ? db.from('ninho_plantel_atual').select('*').order('identificacao') : null;
-    const [result, options, stockResult, plantelResult, clientSchemaResult] = await Promise.all([
-      data, canRegister ? referenceChoices(key) : {}, stock, plantel, clientSchema
+    const expandedClientSchema = clientSchema && canRegister
+      ? db.from('clientes').select(clientExtraFields.join(',')).limit(0) : null;
+    const [result, options, stockResult, plantelResult, clientSchemaResult, expandedClientResult] = await Promise.all([
+      data, canRegister ? referenceChoices(key) : {}, stock, plantel, clientSchema, expandedClientSchema
     ]);
     if (version !== loadVersion) return;
     const failed = [result, stockResult, plantelResult].find(response => response?.error);
@@ -3072,8 +3104,12 @@ async function show(key, page = 0, teamResult) {
     }
     const detailedClients = key === 'clientes' && !clientSchemaResult?.error;
     if (detailedClients) {
-      if (canRegister) view.append(newClientPanel());
-      view.append(clientFilterForm());
+      const expanded = expandedClientResult != null && !expandedClientResult.error;
+      if (canRegister) {
+        if (!expanded && admin) view.append(el('p','Aplique a atualização de Clientes PF/PJ no Supabase para liberar os dados de faturamento e entrega.'));
+        view.append(newClientPanel(expanded,!rows.length && !Object.values(clientFilters).some(Boolean)));
+      }
+      view.append(el('h3','Buscar clientes'),clientFilterForm());
     } else if (canRegister) {
       if (key === 'clientes') view.append(el('p','A atualização do cadastro de clientes ainda precisa ser aplicada no Supabase.'));
       view.append(key === 'racao' ? readyFeedPurchase(options) : key === 'recebimentos' ? receiptRegistration(options) : registerForm(key, options));

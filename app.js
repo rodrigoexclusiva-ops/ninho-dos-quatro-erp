@@ -3144,10 +3144,12 @@ function dreRows(d) {
 function renderDre(data) {
   const table = investmentTable(['Demonstrativo','Valor']);
   table.wrapper.classList.add('company-financial-table');
-  for (const [label,value,total] of dreRows(data)) {
+  for (const [label,value,total] of dreRows(data ?? {})) {
     const row = el('tr');
     if (total) row.className = 'financial-subtotal';
-    row.append(el('td',label),el('td',money(value)));
+    const amount = el('td',data ? money(value) : '—');
+    if (data && value < 0) amount.classList.add('negative');
+    row.append(el('td',label),amount);
     table.body.append(row);
   }
   return table.wrapper;
@@ -3237,6 +3239,29 @@ function overviewLines(lines) {
   if (bothComplete && leader === null) section.append(el('p','As duas linhas tiveram a mesma margem após ração.'));
   section.append(el('p','A margem por linha desconta a ração dos ovos vendidos. A comparação exige vendas rastreadas e custos de ração registrados nas duas linhas.'));
   return section;
+}
+
+function equilibriumOverview(section, data) {
+  const format = value => value == null ? '—' : money(value);
+  const target = data?.equilibrio == null ? null : Number(data.equilibrio);
+  const difference = target == null ? null : Math.round((Number(data.receita)-target)*100)/100;
+  const result = data?.resultado == null ? null : Number(data.resultado);
+  const margin = Number(data?.receita)>0 ? (Number(data.contribuicao)/Number(data.receita)).toLocaleString('pt-BR',
+    {style:'percent',maximumFractionDigits:2}) : '—';
+  const indicators = financialCards([
+    ['Faturamento para atingir o equilíbrio',format(target)],
+    [difference == null ? 'Diferença para o equilíbrio' :
+      difference>0 ? 'Já vendeu acima do equilíbrio' : difference<0 ? 'Quanto falta vender' : 'Ponto de equilíbrio atingido',
+      format(difference == null ? null : Math.abs(difference)),difference<0],
+    [result<0 ? 'Prejuízo líquido do mês' : 'Lucro líquido do mês',format(result),result<0]
+  ]);
+  if (difference != null && difference >= 0) indicators.children[1].classList.add('financial-positive');
+  if (result>0) indicators.children[2].classList.add('financial-positive');
+  const explanation = el('p',!data ? 'Os valores aparecem quando os dados financeiros do período estão disponíveis.' : target == null ?
+    'Para calcular o ponto de equilíbrio, registre vendas com margem de contribuição positiva e classifique os custos do mês.' :
+    'Custos do mês a cobrir: '+money(data.custos_base_mes)+' · Margem de contribuição: '+margin+'.');
+  explanation.className = 'note';
+  section.replaceChildren(el('h3','Ponto de equilíbrio da empresa'),indicators,explanation);
 }
 
 function monthlyOverview(cards, breakdown, data, flock) {
@@ -3354,7 +3379,8 @@ async function companyFinance(view, mode, version) {
       selectedCompanyReport = 'lotes';
       show('relatorios');
     };
-    view.append(periodLabel,cards,breakEven,graphs,output,el('h3','Produção e galpões'),flock,lotResults);
+    breakEven.className = 'company-equilibrium';
+    view.append(periodLabel,breakEven,cards,graphs,output,el('h3','Produção e galpões'),flock,lotResults);
   } else {
     view.append(output);
   }
@@ -3365,51 +3391,57 @@ async function companyFinance(view, mode, version) {
     document.getElementById('custos-empresa')?.scrollIntoView();
   };
 
-  const loadFinance = async (reference,current,update) => {
-    await ensureCurrentRecurringCosts();
-    const response = await db.rpc('ninho_painel_empresa',{p_mes:reference+'-01'});
+  const showDre = (data, period, status = '') => {
+    const format = value => data ? money(value) : '—';
+    output.replaceChildren(el('p',period),financialCards([
+      ['Receita bruta',format(data?.receita)],
+      ['Receita líquida',format(Number(data?.receita)-Number(data?.tributos_vendas))],
+      ['Custos e despesas',format(Number(data?.despesas)+Number(data?.comissoes))],
+      ['Margem de contribuição',format(data?.contribuicao),data?.contribuicao<0],
+      ['Resultado líquido gerencial',format(data?.resultado),data?.resultado<0]
+    ]));
+    if (status) output.append(el('p',status));
+    output.append(el('h3','Demonstrativo completo'),renderDre(data));
+    if (!data) return;
+    const print = el('button','Imprimir / salvar PDF');
+    print.onclick = () => window.print();
+    output.append(financialReview(data),print,openCosts);
+  };
+
+  const loadFinance = async (reference,current,update,requestedPeriod) => {
+    const reportError = message => {
+      if (mode === 'dre') showDre(null,requestedPeriod,message);
+      else output.textContent = message;
+    };
+    let response;
+    try {
+      await ensureCurrentRecurringCosts();
+      if (!current()) return;
+      response = await db.rpc('ninho_painel_empresa',{p_mes:reference+'-01'});
+    } catch (error) {
+      if (current()) reportError(error.message);
+      return;
+    }
     if (!current()) return;
-    output.replaceChildren();
     if (response.error?.code === 'PGRST202') {
-      output.append(el('p','Aplique a atualização do painel e do DRE no Supabase.'));
+      reportError('Aplique a atualização do painel e do DRE no Supabase.');
       return;
     }
     if (response.error || !response.data) {
-      output.append(el('p',response.error?.message || 'Não foi possível consultar este período.'));
+      reportError(response.error?.message || 'Não foi possível consultar este período.');
       return;
     }
     const data = response.data;
     const period = 'Dados de ' + investmentDate(data.mes) + ' a ' + investmentDate(data.ate);
     if (mode === 'dre') {
-      output.append(el('p',period),financialCards([
-        ['Receita bruta',money(data.receita)],
-        ['Receita líquida',money(Number(data.receita)-Number(data.tributos_vendas))],
-        ['Custos e despesas',money(Number(data.despesas)+Number(data.comissoes))],
-        ['Margem de contribuição',money(data.contribuicao),data.contribuicao<0],
-        ['Resultado líquido gerencial',money(data.resultado),data.resultado<0]
-      ]),renderDre(data),financialReview(data));
-      const print = el('button','Imprimir / salvar PDF');
-      print.onclick = () => window.print();
-      output.append(print,openCosts);
+      showDre(data,period);
       return;
     }
 
+    output.replaceChildren();
     periodLabel.textContent = period;
     update(data);
-    const margin = data.receita>0 ? (Number(data.contribuicao)/Number(data.receita)).toLocaleString('pt-BR',
-      {style:'percent',maximumFractionDigits:2}) : '—';
-    const remaining = data.equilibrio === null ? null : Math.max(0,Number(data.equilibrio)-Number(data.receita));
-    breakEven.replaceChildren(el('h3','Ponto de equilíbrio'),financialCards([
-      ['Custos do mês a cobrir',money(data.custos_base_mes)],
-      ['Margem de contribuição',margin,data.contribuicao<0],
-      ['Faturamento mínimo',data.equilibrio===null ? '—' : money(data.equilibrio)],
-      [remaining===0 ? 'Meta de equilíbrio atingida' : 'Quanto falta vender',remaining===null ? '—' : money(remaining)]
-    ]));
-    if (data.equilibrio===null) {
-      breakEven.append(el('p','O ponto de equilíbrio é calculado quando há receita, margem de contribuição positiva e custos do período classificados.'));
-    } else {
-      breakEven.append(el('p','Usa a margem apurada até a data e os custos fixos, despesas financeiras e depreciação lançados para o mês inteiro.'));
-    }
+    equilibriumOverview(breakEven,data);
     output.append(el('h3','Fluxo de caixa registrado'),financialCards([
       ['Recebimentos confirmados',money(data.entradas)],
       ['Despesas e comissões pagas',money(Number(data.despesas_pagas)+Number(data.comissoes_pagas))],
@@ -3435,25 +3467,27 @@ async function companyFinance(view, mode, version) {
     const token = ++sequence;
     const reference = month.value;
     const current = () => version === loadVersion && token === sequence;
+    const firstDay = reference+'-01';
+    const endDate = new Date(firstDay+'T12:00:00Z');
+    endDate.setUTCMonth(endDate.getUTCMonth()+1,0);
+    const lastDay = endDate.toISOString().slice(0,10);
+    const until = lastDay<today() ? lastDay : today();
+    const period = 'Dados de '+investmentDate(firstDay)+' a '+investmentDate(until);
+    if (mode === 'dre') {
+      showDre(null,period,'Carregando dados financeiros…');
+      return loadFinance(reference,current,null,period);
+    }
+
     output.textContent = 'Carregando dados financeiros…';
+    periodLabel.textContent = period;
+    equilibriumOverview(breakEven,null);
     let financeData = null;
     let flockData = null;
     const render = () => monthlyOverview(cards,graphs,financeData,flockData);
     const finance = loadFinance(reference,current,data => {
       financeData = data;
       render();
-    }).catch(error => {
-      if (current()) output.textContent = error.message;
-    });
-    if (mode === 'dre') return finance;
-
-    breakEven.replaceChildren();
-    const firstDay = reference+'-01';
-    const endDate = new Date(firstDay+'T12:00:00Z');
-    endDate.setUTCMonth(endDate.getUTCMonth()+1,0);
-    const lastDay = endDate.toISOString().slice(0,10);
-    const until = lastDay<today() ? lastDay : today();
-    periodLabel.textContent = 'Dados de '+investmentDate(firstDay)+' a '+investmentDate(until);
+    },period);
     render();
     flock.textContent = 'Carregando dados de produção…';
     await Promise.all([overviewFlock(flock,reference,current,data => {

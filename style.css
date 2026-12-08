@@ -174,3 +174,17 @@ dialog dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr));
   }
 }
+
+.company-equilibrium {
+  margin: 14px 0 20px;
+  padding: 16px;
+  border: 1px solid #cbded1;
+  border-radius: 10px;
+  background: #f0f6f1;
+}
+.company-equilibrium h3 { margin-top: 0; }
+.company-equilibrium .metric h3 { margin-top: 6px; }
+.company-equilibrium .note { margin: 0; }
+.company-equilibrium .financial-positive { color: #185135; background: #e7f3e7; border-top-color: #257445; }
+.company-equilibrium .negative { background: #fff3f0; border-top-color: #a42d26; }
+.company-financial-table td:first-child { white-space: normal; }

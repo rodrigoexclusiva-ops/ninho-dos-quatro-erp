@@ -3163,7 +3163,117 @@ function financialReview(data) {
   return review;
 }
 
-async function overviewFlock(output, reference, current) {
+function overviewBars(title, entries, format) {
+  const graph = el('section');
+  graph.className = 'overview-bars';
+  graph.append(el('h4',title));
+
+  const values = entries.map(([,value])=>value).filter(value=>value != null);
+  const minimum = Math.min(0,...values);
+  const maximum = Math.max(0,...values);
+  const range = maximum-minimum || 1;
+  const origin = 100*(-minimum/range);
+
+  for (const [label,value,tone] of entries) {
+    const row = el('div');
+    row.className = 'overview-bar-row';
+    row.append(el('span',label),el('strong',value == null ? '—' : format(value)));
+    const track = el('div');
+    track.className = 'overview-bar-track';
+    track.setAttribute('aria-hidden','true');
+    if (value != null) {
+      const fill = el('span');
+      fill.className = 'overview-bar-fill '+(value<0 ? 'overview-loss' : tone);
+      fill.style.left = (origin+Math.min(0,100*value/range))+'%';
+      fill.style.width = 100*Math.abs(value)/range+'%';
+      track.append(fill);
+      if (minimum<0 && maximum>0) {
+        const zero = el('span');
+        zero.className = 'overview-bar-zero';
+        zero.style.left = origin+'%';
+        track.append(zero);
+      }
+    }
+    row.append(track);
+    graph.append(row);
+  }
+  return graph;
+}
+
+function overviewLines(lines) {
+  const section = el('section');
+  section.append(el('h3','Caipira × Reserva Cage Free'));
+  if (!lines) {
+    section.append(el('p','Comparação por linha indisponível.'));
+    return section;
+  }
+  if (!lines.length) {
+    section.append(el('p','Nenhuma venda de ovos entregue no mês selecionado.'));
+    return section;
+  }
+  const compared = ['premium','tradicional'].map(linha=>{
+    const row = lines.find(item=>item.linha===linha);
+    const complete = row?.margem_racao != null && Number(row.receita_sem_lote)===0;
+    return {linha,receita:Number(row?.receita_total ?? 0),complete,
+      margem:complete ? Number(row.margem_racao) : null, hasSales:Boolean(row)};
+  });
+  const table = investmentTable(['Linha','Vendas entregues','Margem após ração']);
+  const bothComplete = compared.every(item=>item.complete);
+  const leader = bothComplete && compared[0].margem !== compared[1].margem
+    ? compared.reduce((best,item)=>item.margem>best.margem ? item : best).linha : null;
+  for (const item of compared) {
+    const row = el('tr');
+    const result = item.complete ? money(item.margem)
+      : item.hasSales ? 'Dados incompletos' : 'Sem vendas';
+    row.append(el('th',lineLabel(item.linha)),el('td',money(item.receita)),el('td',result));
+    row.firstChild.scope = 'row';
+    if (leader === item.linha) {
+      row.className = 'overview-line-leader';
+      row.lastChild.append(el('strong',' · Maior margem'));
+    }
+    table.body.append(row);
+  }
+  section.append(table.wrapper);
+  if (bothComplete && leader === null) section.append(el('p','As duas linhas tiveram a mesma margem após ração.'));
+  section.append(el('p','A margem por linha desconta a ração dos ovos vendidos. A comparação exige vendas rastreadas e custos de ração registrados nas duas linhas.'));
+  return section;
+}
+
+function monthlyOverview(cards, breakdown, data, flock) {
+  const formatMoney = value => value == null ? '—' : money(value);
+  const expenses = data ? Number(data.despesas)+Number(data.comissoes) : null;
+  const result = data ? Number(data.resultado) : null;
+  const quantity = value => value == null ? '—' : reportNumbers.format(value);
+  cards.replaceChildren(financialCards([
+    ['Receita do período',formatMoney(data?.receita)],
+    ['Custos e despesas',formatMoney(expenses)],
+    ['Resultado líquido gerencial',formatMoney(result),result<0],
+    ['Ovos produzidos',quantity(data?.ovos_produzidos ?? flock?.ovos)],
+    ['Ovos em estoque hoje',quantity(data?.ovos_em_estoque)],
+    ['Pedidos de ovos a entregar',formatMoney(data?.pedidos_a_entregar)]
+  ]));
+
+  if (!data && !flock) {
+    breakdown.replaceChildren();
+    return;
+  }
+  const graphics = el('div');
+  graphics.className = 'overview-graphs';
+  if (data) graphics.append(overviewBars('Financeiro do mês · R$',[
+    ['Receita total da empresa',Number(data.receita),'overview-revenue'],
+    ['Vendas de ovos entregues',Number(data.vendas_ovos),'overview-sales'],
+    ['Custos e despesas',expenses,'overview-expense'],
+    [result<0 ? 'Prejuízo gerencial' : 'Lucro gerencial',result,'overview-result']
+  ],money));
+  if (flock) graphics.append(overviewBars('Produção e entregas · ovos',[
+    ['Coletados no mês',flock.ovos,'overview-revenue'],
+    ['Aptos no mês',flock.aptos,'overview-result'],
+    ['Entregues com rastreio no mês',flock.vendidos,'overview-sales']
+  ],quantity));
+  breakdown.replaceChildren(graphics,overviewLines(flock?.linhas));
+}
+
+async function overviewFlock(output, reference, current, update) {
   try {
     const params = {p_mes:reference+'-01'};
     const response = await db.rpc('ninho_resultados_lotes',params);
@@ -3174,6 +3284,7 @@ async function overviewFlock(output, reference, current) {
       if (!current()) return;
       if (fallback.data && !fallback.error) {
         const totals = fallback.data.resumo;
+        update({ovos:Number(totals.ovos),aptos:Number(totals.ovos)-Number(totals.descartados),vendidos:null,linhas:null});
         output.replaceChildren(financialCards([
           ['Ovos coletados',reportNumbers.format(totals.ovos)],
           ['Ovos descartados',reportNumbers.format(totals.descartados)],
@@ -3188,12 +3299,13 @@ async function overviewFlock(output, reference, current) {
       throw new Error(response.error?.message || 'Não foi possível consultar a produção do mês.');
     }
 
-    const {galpoes,lotes} = response.data;
+    const {galpoes,lotes,linhas} = response.data;
+    const total = field => galpoes.reduce((sum,item) => sum+Number(item[field] ?? 0),0);
+    update({ovos:total('ovos'),aptos:total('aptos'),vendidos:total('vendidos'),linhas});
     if (!galpoes.length) {
       output.textContent = 'Ainda não há coletas aprovadas, mortalidade aprovada ou vendas rastreadas neste mês.';
       return;
     }
-    const total = field => galpoes.reduce((sum,item) => sum+Number(item[field] ?? 0),0);
     const count = value => reportNumbers.format(value);
     output.replaceChildren(financialCards([
       ['Ovos coletados',count(total('ovos'))],
@@ -3228,17 +3340,23 @@ async function companyFinance(view, mode, version) {
   const apply = el('button','Consultar mês');
   form.append(apply);
   view.append(form);
+  const periodLabel = el('p');
+  const cards = el('section');
+  const graphs = el('section');
   const flock = el('div');
   flock.setAttribute('aria-live','polite');
   if (mode === 'painel') {
+    cards.className = 'overview-summary';
+    cards.setAttribute('aria-label','Indicadores do mês');
     const lotResults = el('button','Ver resultado por lote e galpão');
     lotResults.onclick = () => {
       selectedCompanyReport = 'lotes';
       show('relatorios');
     };
-    view.append(el('h3','Produção e galpões'),flock,lotResults,el('h3','Financeiro'));
+    view.append(periodLabel,cards,graphs,output,el('h3','Produção e galpões'),flock,lotResults);
+  } else {
+    view.append(output);
   }
-  view.append(output);
   let sequence = 0;
   const openCosts = el('button','Lançar custos da empresa');
   openCosts.onclick = async () => {
@@ -3246,7 +3364,7 @@ async function companyFinance(view, mode, version) {
     document.getElementById('custos-empresa')?.scrollIntoView();
   };
 
-  const loadFinance = async (reference,current) => {
+  const loadFinance = async (reference,current,update) => {
     await ensureCurrentRecurringCosts();
     const response = await db.rpc('ninho_painel_empresa',{p_mes:reference+'-01'});
     if (!current()) return;
@@ -3261,22 +3379,16 @@ async function companyFinance(view, mode, version) {
     }
     const data = response.data;
     const period = 'Dados de ' + investmentDate(data.mes) + ' a ' + investmentDate(data.ate);
-    output.append(el('p',period));
     if (mode === 'dre') {
-      output.append(renderDre(data),financialReview(data));
+      output.append(el('p',period),renderDre(data),financialReview(data));
       const print = el('button','Imprimir / salvar PDF');
       print.onclick = () => window.print();
       output.append(print,openCosts);
       return;
     }
 
-    output.append(financialCards([
-      ['Receita do período',money(data.receita)],['Custos e despesas',money(Number(data.despesas)+Number(data.comissoes))],
-      ['Resultado líquido gerencial',money(data.resultado),data.resultado<0],
-      ['Ovos produzidos',Number(data.ovos_produzidos).toLocaleString('pt-BR')],
-      ['Ovos em estoque hoje',Number(data.ovos_em_estoque).toLocaleString('pt-BR')],
-      ['Pedidos de ovos a entregar',money(data.pedidos_a_entregar)]
-    ]));
+    periodLabel.textContent = period;
+    update(data);
     const margin = data.receita>0 ? (Number(data.contribuicao)/Number(data.receita)).toLocaleString('pt-BR',
       {style:'percent',maximumFractionDigits:2}) : '—';
     const remaining = data.equilibrio === null ? null : Math.max(0,Number(data.equilibrio)-Number(data.receita));
@@ -3317,13 +3429,29 @@ async function companyFinance(view, mode, version) {
     const reference = month.value;
     const current = () => version === loadVersion && token === sequence;
     output.textContent = 'Carregando dados financeiros…';
-    const finance = loadFinance(reference,current).catch(error => {
+    let financeData = null;
+    let flockData = null;
+    const render = () => monthlyOverview(cards,graphs,financeData,flockData);
+    const finance = loadFinance(reference,current,data => {
+      financeData = data;
+      render();
+    }).catch(error => {
       if (current()) output.textContent = error.message;
     });
     if (mode === 'dre') return finance;
 
+    const firstDay = reference+'-01';
+    const endDate = new Date(firstDay+'T12:00:00Z');
+    endDate.setUTCMonth(endDate.getUTCMonth()+1,0);
+    const lastDay = endDate.toISOString().slice(0,10);
+    const until = lastDay<today() ? lastDay : today();
+    periodLabel.textContent = 'Dados de '+investmentDate(firstDay)+' a '+investmentDate(until);
+    render();
     flock.textContent = 'Carregando dados de produção…';
-    await Promise.all([overviewFlock(flock,reference,current),finance]);
+    await Promise.all([overviewFlock(flock,reference,current,data => {
+      flockData = data;
+      render();
+    }),finance]);
   };
   form.onsubmit = event => {
     event.preventDefault();

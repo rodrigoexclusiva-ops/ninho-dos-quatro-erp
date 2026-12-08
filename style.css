@@ -125,3 +125,52 @@ dialog dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
   .investment-table tr { break-inside: avoid; }
   .investment-table td, .investment-table th { white-space: normal; }
 }
+
+.overview-graphs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 14px;
+  margin: 16px 0 22px;
+}
+.overview-bars {
+  padding: 16px;
+  border: 1px solid #dce4da;
+  border-radius: 10px;
+}
+.overview-bars h4 { margin: 0 0 12px; font-size: 16px; }
+.overview-bar-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 10px;
+  align-items: baseline;
+  margin: 10px 0;
+  font-variant-numeric: tabular-nums;
+}
+.overview-bar-track {
+  grid-column: 1 / -1;
+  position: relative;
+  height: 10px;
+  border-radius: 4px;
+  background: #edf1eb;
+}
+.overview-bar-fill, .overview-bar-zero {
+  position: absolute;
+  top: 0;
+  height: 100%;
+}
+.overview-bar-fill { border-radius: 4px; background: #37644b; }
+.overview-bar-zero { width: 1px; background: #20352a; }
+.overview-bar-fill.overview-expense { background: #946020; }
+.overview-bar-fill.overview-result { background: #257445; }
+.overview-bar-fill.overview-sales { background: #406879; }
+.overview-bar-fill.overview-loss { background: #a42d26; }
+.overview-line-leader td, .overview-line-leader th { background: #e7f3e7; color: #185135; }
+
+.overview-summary .metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+}
+@media (max-width: 760px) {
+  .overview-summary .metrics {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr));
+  }
+}

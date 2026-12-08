@@ -895,8 +895,7 @@ function simulator(view) {
       ['aves_caipira', 'Galinhas Caipiras', 500],
       ['postura_pct', 'Taxa de postura (%)', 86],
       ['perdas_pct', 'Perdas na coleta (%)', 2],
-      ['venda_pct', 'Venda dos ovos aptos (%)', 98],
-      ['selecao_premium_pct', 'Aproveitamento Caipira (%)', 100]
+      ['venda_pct', 'Venda dos ovos aptos (%)', 98]
     ]],
     ['Preços de venda', [
       ['preco_tradicional', 'Ovo Reserva Cage Free (R$)', 1.00],
@@ -971,17 +970,18 @@ function simulator(view) {
   const results = el('div');
   results.className = 'metrics';
   form.append(el('button', 'Calcular'));
-  view.append(el('p', 'Projeção de 30 dias. Não altera a produção nem o financeiro real.'), form, results);
+  view.append(rearingFeedPlanner(), el('p', 'Projeção de 30 dias. Não altera a produção nem o financeiro real.'), form, results);
   form.onsubmit = event => {
     event.preventDefault();
     const p = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, Number(value)]));
     // Mantém nos novos cenários os campos usados pelas simulações anteriores.
     p.aves = p.aves_reserva + p.aves_caipira;
     p.premium_pct = p.aves ? (p.aves_caipira / p.aves) * 100 : 0;
+    p.selecao_premium_pct = 100;
 
     const ovosPorAve = 30 * p.postura_pct / 100 * (1 - p.perdas_pct / 100) * p.venda_pct / 100;
     const reserva = p.aves_reserva * ovosPorAve;
-    const caipira = p.aves_caipira * ovosPorAve * p.selecao_premium_pct / 100;
+    const caipira = p.aves_caipira * ovosPorAve;
     const ovos = reserva + caipira;
     const receita = reserva * p.preco_tradicional + caipira * p.preco_premium;
     const racao = (30 * p.racao_g_dia / 1000)
@@ -994,7 +994,7 @@ function simulator(view) {
     const metas = [30000, 60000, 100000, 150000, 200000, 300000, 400000, 500000, 750000, 1000000];
 
     results.replaceChildren();
-    for (const [label, value] of [
+    for (const [label, value, metaAtingida] of [
       ['Ovos vendidos por dia', Math.round(ovos / 30)],
       ['Ovos vendidos por semana', Math.round(ovos / 30 * 7)],
       ['Ovos vendidos por mês', Math.round(ovos)],
@@ -1008,12 +1008,17 @@ function simulator(view) {
       ['Margem líquida estimada', receita ? (lucro / receita * 100).toFixed(1) + '%' : '—'],
       ['Comissões estimadas', money(receita * p.comissao_pct / 100)],
       ['Lucro anualizado', money(lucro * 12)],
-      ...metas.map(meta => ['Distância da meta ' + money(meta), money(Math.max(0, meta - lucro))]),
+      ...metas.map(meta => {
+        const metaAtingida = Math.round(lucro * 100) >= meta * 100;
+        const status = metaAtingida ? 'Meta atingida' : 'Faltam ' + money(meta - lucro);
+        return ['Meta de ' + money(meta), status, metaAtingida];
+      }),
       ['Capital de giro estimado', money(custos * p.capital_giro_dias / 30)],
       ['Retorno simples', lucro > 0 ? (p.investimento / lucro).toFixed(1) + ' meses' : 'Sem retorno positivo']
     ]) {
       const metric = el('div', label);
       metric.className = 'metric';
+      if (metaAtingida) metric.classList.add('meta-atingida');
       metric.append(el('h3', String(value)));
       results.append(metric);
     }
@@ -1034,6 +1039,164 @@ function simulator(view) {
   };
   form.requestSubmit();
 }
+
+function rearingFeedPlanner() {
+  const phases = [
+    ['Inicial 1', 21, 19],
+    ['Inicial 2', 21, 32.5],
+    ['Crescimento', 42, 56.17],
+    ['Desenvolvimento', 21, 70.33],
+    ['Pré-postura', 14, 77.5]
+  ];
+  const panel = el('details');
+  panel.className = 'rearing-feed';
+  const form = el('form');
+  form.className = 'grid';
+  const inputs = el('fieldset');
+  inputs.append(el('legend', 'Lotes de pintainhas'));
+  const numberInput = (parent, label, value, min = 0, step = 'any') => {
+    const field = el('label', label);
+    const input = el('input');
+    input.type = 'number';
+    input.min = min;
+    input.step = step;
+    input.value = value;
+    input.required = value !== '';
+    field.append(input);
+    parent.append(field);
+    return input;
+  };
+  const lotInputs = [];
+  const addLotButton = el('button', 'Adicionar lote');
+  const removeLotButton = el('button', 'Remover último lote');
+  addLotButton.type = removeLotButton.type = 'button';
+  const lotActions = el('div');
+  lotActions.className = 'rearing-lot-actions';
+  lotActions.append(addLotButton, removeLotButton);
+  inputs.append(lotActions);
+  const lotLabel = el('label', 'Lote para detalhar na tabela');
+  const lotSelect = el('select');
+  lotLabel.append(lotSelect);
+  const addLot = birds => {
+    const title = `Lote ${lotInputs.length + 1}`;
+    const input = numberInput(inputs, `${title} (pintainhas)`, birds, 0, 1);
+    lotActions.before(input.parentElement);
+    lotInputs.push(input);
+    const option = el('option', title);
+    option.value = String(lotInputs.length - 1);
+    lotSelect.append(option);
+    removeLotButton.disabled = lotInputs.length === 1;
+    return input;
+  };
+  for (const birds of [3500, 3500, 3500]) addLot(birds);
+  lotSelect.value = '0';
+  const source = el('a', 'Guia Hy-Line Brown');
+  source.href = 'https://www.hyline.com/filesimages/Hy-Line-Products/Hy-Line-Product-PDFs/Brown/BRN%20STD%20ENG.pdf#page=4';
+  source.target = '_blank';
+  source.rel = 'noopener noreferrer';
+  const reference = el('p', 'Estimativa inicial de 17 semanas. Ajuste os dias e o consumo conforme o manual da linhagem e o desenvolvimento do lote. Referência de consumo: ');
+  reference.append(source, '.');
+  reference.className = 'note';
+
+  const phaseInputs = phases.map(([name, duration, dailyFeed]) => {
+    const group = el('fieldset');
+    group.append(el('legend', name));
+    const days = numberInput(group, 'Dias na fase', duration, 0, 1);
+    const grams = numberInput(group, 'Consumo por ave (g/dia)', dailyFeed);
+    const price = numberInput(group, 'Preço da ração (R$/kg, opcional)', '');
+    return { name, group, days, grams, price };
+  });
+
+  const summary = el('p');
+  summary.setAttribute('role', 'status');
+  const scroll = el('div');
+  scroll.className = 'scroll';
+  const table = el('table');
+  const head = el('thead');
+  const heading = el('tr');
+  for (const title of ['Fase', 'Dias', 'g/ave/dia', 'g/ave na fase', 'kg/ave na fase', 'kg do lote selecionado', 'kg de todos os lotes', 'Custo do lote selecionado', 'Custo total']) {
+    const cell = el('th', title);
+    cell.scope = 'col';
+    heading.append(cell);
+  }
+  head.append(heading);
+  const body = el('tbody');
+  const foot = el('tfoot');
+  table.append(head, body, foot);
+  scroll.append(table);
+
+  const quantity = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 });
+  const displayCost = amount => amount === null ? '—' : money(amount);
+  const addRow = (section, label, values) => {
+    const row = el('tr');
+    const title = el('th', label);
+    title.scope = 'row';
+    row.append(title, ...values.map(value => el('td', value)));
+    section.append(row);
+  };
+  const scope = el('p', 'A projeção usa a quantidade alojada em todas as fases. Preencha o preço de cada fase com consumo para calcular o custo total da ração.');
+  scope.className = 'note';
+  form.append(inputs, ...phaseInputs.map(phase => phase.group), lotLabel);
+  panel.append(el('summary', 'Ração das pintainhas até a postura'), reference, form, summary, scroll, scope);
+  const update = () => {
+    scroll.hidden = !form.checkValidity();
+    if (scroll.hidden) {
+      summary.textContent = 'Confira os campos. A quantidade de pintainhas e os dias devem ser números inteiros a partir de zero.';
+      return;
+    }
+    const selectedBirds = lotInputs[Number(lotSelect.value)].valueAsNumber;
+    const allBirds = lotInputs.reduce((sum, input) => sum + input.valueAsNumber, 0);
+    body.replaceChildren();
+    foot.replaceChildren();
+    let totalGrams = 0;
+    let totalDays = 0;
+    let costPerBird = 0;
+    let hasAllPrices = true;
+    for (const { name, days, grams, price } of phaseInputs) {
+      const daysInPhase = days.valueAsNumber;
+      const dailyGrams = grams.valueAsNumber;
+      const gramsPerBird = daysInPhase * dailyGrams;
+      const kilosPerBird = gramsPerBird / 1000;
+      const costFor = birds => {
+        const kilos = kilosPerBird * birds;
+        if (kilos === 0) return 0;
+        return price.value === '' ? null : kilos * price.valueAsNumber;
+      };
+      totalDays += daysInPhase;
+      totalGrams += gramsPerBird;
+      if (kilosPerBird > 0 && price.value === '') hasAllPrices = false;
+      if (price.value !== '') costPerBird += kilosPerBird * price.valueAsNumber;
+      addRow(body, name, [
+        ...[daysInPhase, dailyGrams, gramsPerBird, kilosPerBird, kilosPerBird * selectedBirds, kilosPerBird * allBirds].map(value => quantity.format(value)),
+        displayCost(costFor(selectedBirds)), displayCost(costFor(allBirds))
+      ]);
+    }
+    const totalKilos = totalGrams / 1000 * allBirds;
+    const totalCostFor = birds => displayCost(hasAllPrices || birds === 0 ? costPerBird * birds : null);
+    addRow(foot, 'Total', [quantity.format(totalDays), '—', ...[totalGrams, totalGrams / 1000, totalGrams / 1000 * selectedBirds, totalKilos].map(value => quantity.format(value)),
+      totalCostFor(selectedBirds), totalCostFor(allBirds)]);
+    summary.textContent = `${quantity.format(allBirds)} pintainhas • ${quantity.format(totalKilos)} kg de ração no total`;
+  };
+  addLotButton.onclick = () => {
+    const input = addLot(0);
+    lotSelect.value = String(lotInputs.length - 1);
+    update();
+    input.focus();
+  };
+  removeLotButton.onclick = () => {
+    lotInputs.pop().parentElement.remove();
+    lotSelect.lastElementChild.remove();
+    if (lotSelect.value === '') lotSelect.value = String(lotInputs.length - 1);
+    removeLotButton.disabled = lotInputs.length === 1;
+    update();
+  };
+  form.addEventListener('input', update);
+  lotSelect.addEventListener('change', update);
+  form.addEventListener('submit', event => event.preventDefault());
+  update();
+  return panel;
+}
+
 const companyFields={nome:'Nome fantasia',razao_social:'Razão social',cnpj:'CNPJ',inscricao_estadual:'Inscrição estadual',endereco:'Endereço',cidade:'Cidade',uf:'UF',cep:'CEP',telefone:'Telefone / WhatsApp',email:'E-mail',site:'Site',responsavel:'Responsável',registro_sanitario:'Registro sanitário',slogan:'Slogan'};
 let company={};
 async function loadCompany(){const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(!r.error&&r.data){company=r.data;document.querySelector('header h1').textContent=(company.nome||'Ninho dos Quatro')+' | Cloud';document.title=(company.nome||'Ninho dos Quatro')+' ERP';if(company.logo&&/^data:image\/(png|jpeg|webp);base64,/.test(company.logo))document.querySelector('header img').src=company.logo;else document.querySelector('header img').src='logo.png';}}

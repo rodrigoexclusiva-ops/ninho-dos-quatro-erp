@@ -54,3 +54,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   .investment-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .investment-filters button { grid-column: 1 / -1; justify-self: start; }
 }
+
+.factory-navigation { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0; }
+.factory-navigation button { margin: 0; background: #edf2eb; color: var(--green); }
+.factory-navigation button[aria-pressed=true] { background: var(--green); color: white; }

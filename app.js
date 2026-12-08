@@ -122,6 +122,7 @@ const personFields = new Set(['usuario_id', 'cliente_id', 'vendedor_id', 'descon
 const personRecords = new Set(['perfis', 'clientes', 'funcionarios']);
 
 function fieldLabel(key, name) {
+  if (name === 'produto_id' && key === 'estoque') return 'Embalagem de ovos';
   if (name === 'quantidade' && ['vendas', 'estoque'].includes(key)) return 'Quantidade de embalagens';
   if (name === 'quantidade' && key === 'mortalidade') return 'Aves perdidas';
   return labels[name] || name.replaceAll('_', ' ');
@@ -158,7 +159,10 @@ function moduleInput(key, name, type, options) {
     addOption(input, '', 'Selecione');
     for (const item of options) {
       const label = item[relatedFields[name][1]];
-      addOption(input, item.id, String(label ?? item.id));
+      const display = key === 'estoque' && name === 'produto_id'
+        ? `${label} · ${item.ovos_por_embalagem} ovos/unidade`
+        : String(label ?? item.id);
+      addOption(input, item.id, display);
     }
     input.required = true;
   } else if (choice) {
@@ -235,6 +239,27 @@ function registerForm(key, options) {
     };
     form.elements.linha.onchange = suggestPrice;
     form.elements.ovos_por_embalagem.oninput = suggestPrice;
+  }
+  if (key === 'estoque') {
+    const hint = el('p');
+    hint.className = 'note price-note';
+    hint.setAttribute('role', 'status');
+    const updateStockHint = () => {
+      const pack = options.produto_id.find(row => String(row.id) === form.elements.produto_id.value);
+      const units = form.elements.quantidade.valueAsNumber;
+      if (!pack) {
+        hint.textContent = 'Selecione a embalagem para calcular o total de ovos.';
+      } else if (!Number.isInteger(units) || units < 1) {
+        hint.textContent = `${lineLabel(pack.linha)} · ${pack.ovos_por_embalagem} ovos por embalagem`;
+      } else {
+        const eggs = units * pack.ovos_por_embalagem;
+        hint.textContent = `${lineLabel(pack.linha)} · ${units.toLocaleString('pt-BR')} × ${pack.ovos_por_embalagem} = ${eggs.toLocaleString('pt-BR')} ovos`;
+      }
+    };
+    form.elements.produto_id.addEventListener('change', updateStockHint);
+    form.elements.quantidade.addEventListener('input', updateStockHint);
+    form.append(hint);
+    updateStockHint();
   }
   if (key === 'vendas') {
     const hint = el('p');

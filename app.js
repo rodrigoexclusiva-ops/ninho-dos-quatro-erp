@@ -3163,6 +3163,61 @@ function financialReview(data) {
   return review;
 }
 
+async function overviewFlock(output, reference, current) {
+  try {
+    const params = {p_mes:reference+'-01'};
+    const response = await db.rpc('ninho_resultados_lotes',params);
+    if (!current()) return;
+
+    if (response.error?.code === 'PGRST202') {
+      const fallback = await db.rpc('ninho_relatorio_operacional',{...params,p_tipo:'producao'});
+      if (!current()) return;
+      if (fallback.data && !fallback.error) {
+        const totals = fallback.data.resumo;
+        output.replaceChildren(financialCards([
+          ['Ovos coletados',reportNumbers.format(totals.ovos)],
+          ['Ovos descartados',reportNumbers.format(totals.descartados)],
+          ['Ração registrada',kilos(totals.racao)],
+          ['Aves perdidas',reportNumbers.format(totals.perdas)]
+        ]),el('p','Aplique a atualização Resultado por lote e galpão no Supabase para ver os dados por galpão.'));
+        return;
+      }
+      throw new Error('Aplique a atualização Resultado por lote e galpão no Supabase para exibir o resumo.');
+    }
+    if (response.error || !response.data) {
+      throw new Error(response.error?.message || 'Não foi possível consultar a produção do mês.');
+    }
+
+    const {galpoes,lotes} = response.data;
+    if (!galpoes.length) {
+      output.textContent = 'Ainda não há coletas aprovadas, mortalidade aprovada ou vendas rastreadas neste mês.';
+      return;
+    }
+    const total = field => galpoes.reduce((sum,item) => sum+Number(item[field] ?? 0),0);
+    const count = value => reportNumbers.format(value);
+    output.replaceChildren(financialCards([
+      ['Ovos coletados',count(total('ovos'))],
+      ['Ovos aptos',count(total('aptos'))],
+      ['Ração registrada',galpoes.some(item=>item.kg != null) ? kilos(total('kg')) : '—'],
+      ['Aves perdidas',count(total('perdas'))],
+      ['Lotes com coleta aprovada',count(lotes.filter(item=>item.dias>0).length)]
+    ]));
+    const table = investmentTable(['Galpão','Ovos aptos','Postura','Aves perdidas','Custo de ração por dúzia']);
+    for (const group of galpoes) {
+      const row = el('tr');
+      for (const value of [group.galpao,count(group.aptos),
+        group.postura == null ? '—' : count(group.postura)+'%',
+        count(group.perdas),group.custo_duzia == null ? '—' : money(group.custo_duzia)]) {
+        row.append(el('td',value));
+      }
+      table.body.append(row);
+    }
+    output.append(table.wrapper);
+  } catch (error) {
+    if (current()) output.textContent = error.message;
+  }
+}
+
 async function companyFinance(view, mode, version) {
   const form = el('form');
   form.className = 'company-month';
@@ -3172,7 +3227,18 @@ async function companyFinance(view, mode, version) {
   output.setAttribute('aria-live','polite');
   const apply = el('button','Consultar mês');
   form.append(apply);
-  view.append(form,output);
+  view.append(form);
+  const flock = el('div');
+  flock.setAttribute('aria-live','polite');
+  if (mode === 'painel') {
+    const lotResults = el('button','Ver resultado por lote e galpão');
+    lotResults.onclick = () => {
+      selectedCompanyReport = 'lotes';
+      show('relatorios');
+    };
+    view.append(el('h3','Produção e galpões'),flock,lotResults,el('h3','Financeiro'));
+  }
+  view.append(output);
   let sequence = 0;
   const openCosts = el('button','Lançar custos da empresa');
   openCosts.onclick = async () => {
@@ -3180,12 +3246,10 @@ async function companyFinance(view, mode, version) {
     document.getElementById('custos-empresa')?.scrollIntoView();
   };
 
-  const load = async () => {
-    const current = ++sequence;
-    output.textContent = 'Carregando dados do mês…';
+  const loadFinance = async (reference,current) => {
     await ensureCurrentRecurringCosts();
-    const response = await db.rpc('ninho_painel_empresa',{p_mes:month.value+'-01'});
-    if (version !== loadVersion || current !== sequence) return;
+    const response = await db.rpc('ninho_painel_empresa',{p_mes:reference+'-01'});
+    if (!current()) return;
     output.replaceChildren();
     if (response.error?.code === 'PGRST202') {
       output.append(el('p','Aplique a atualização do painel e do DRE no Supabase.'));
@@ -3206,12 +3270,6 @@ async function companyFinance(view, mode, version) {
       return;
     }
 
-    const lotResults = el('button','Ver resultado por lote e galpão');
-    lotResults.onclick = () => {
-      selectedCompanyReport = 'lotes';
-      show('relatorios');
-    };
-    output.append(lotResults);
     output.append(financialCards([
       ['Receita do período',money(data.receita)],['Custos e despesas',money(Number(data.despesas)+Number(data.comissoes))],
       ['Resultado líquido gerencial',money(data.resultado),data.resultado<0],
@@ -3253,6 +3311,19 @@ async function companyFinance(view, mode, version) {
     const dre = el('button','Abrir DRE do mês');
     dre.onclick = () => show('dre');
     output.append(financialReview(data),dre,openCosts);
+  };
+  const load = async () => {
+    const token = ++sequence;
+    const reference = month.value;
+    const current = () => version === loadVersion && token === sequence;
+    output.textContent = 'Carregando dados financeiros…';
+    const finance = loadFinance(reference,current).catch(error => {
+      if (current()) output.textContent = error.message;
+    });
+    if (mode === 'dre') return finance;
+
+    flock.textContent = 'Carregando dados de produção…';
+    await Promise.all([overviewFlock(flock,reference,current),finance]);
   };
   form.onsubmit = event => {
     event.preventDefault();

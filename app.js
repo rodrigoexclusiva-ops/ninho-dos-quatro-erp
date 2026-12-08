@@ -481,6 +481,20 @@ async function launchReversal(key, row) {
   };
 }
 
+function cancellationBadge(label = 'Cancelado') {
+  const badge = el('span', String(label).toLowerCase() === 'cancelada' ? 'Cancelada' : 'Cancelado');
+  badge.className = 'status-cancelado';
+  return badge;
+}
+
+function movementStatus(movement) {
+  if (!movement.cancelado_em) return el('td','Registrado');
+  const cell = el('td');
+  cell.append(cancellationBadge());
+  if (movement.cancelamento_motivo) cell.append(' · ' + movement.cancelamento_motivo);
+  return cell;
+}
+
 function reversalHistory(key) {
   const panel = el('details');
   const list = el('div');
@@ -497,7 +511,8 @@ function reversalHistory(key) {
       list.textContent = 'Nenhum lançamento cancelado por este procedimento.';
     } else {
       list.replaceChildren(...data.map(row => {
-        const item = el('p', 'Nº ' + row.registro_id + ' · Cancelado · '
+        const item = el('p', 'Nº ' + row.registro_id + ' · ');
+        item.append(cancellationBadge(), ' · '
           + new Date(row.registrado_em).toLocaleString('pt-BR') + ' · ' + row.motivo);
         const button = el('button', 'Dados de teste');
         button.onclick = () => testDataDialog(key, row.registro_id);
@@ -792,7 +807,21 @@ function tableFor(key, rows, actions, people = new Map()) {
       const display = ['linha', 'linha_movimentada'].includes(column) ? lineLabel(value)
         : value === null ? '' : typeof value === 'object' ? JSON.stringify(value)
         : typeof value === 'boolean' ? (value ? 'Sim' : 'Não') : String(value ?? '');
-      tr.append(el('td', display));
+      const cancelled = ['status', 'situacao', 'ativo'].includes(column)
+        && typeof display === 'string' && /^cancelad[oa]$/i.test(display);
+      const cell = el('td');
+      if (cancelled) {
+        cell.append(cancellationBadge(display));
+      } else {
+        const auditedCancellation = key === 'auditoria' && column === 'dados_novos' && (
+          row.operacao === 'ESTORNO'
+          || ['cancelado','cancelada'].includes(row.dados_novos?.status)
+          || (row.dados_novos?.cancelado_em && row.dados_novos.cancelado_em !== row.dados_anteriores?.cancelado_em)
+        );
+        if (auditedCancellation) cell.append(cancellationBadge(row.dados_novos?.status), ' ');
+        cell.append(display);
+      }
+      tr.append(cell);
     }
     table.append(tr);
   }
@@ -1453,9 +1482,8 @@ function suppliesPanel(kind) {
         const row = el('tr');
         row.append(...[
           new Date(entry.criado_em).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}),
-          types[entry.tipo],Number(entry.quantidade).toLocaleString('pt-BR'),entry.motivo,
-          entry.cancelado_em ? 'Cancelado · ' + entry.cancelamento_motivo : 'Registrado'
-        ].map(value => el('td',value)));
+          types[entry.tipo],Number(entry.quantidade).toLocaleString('pt-BR'),entry.motivo
+        ].map(value => el('td',value)),movementStatus(entry));
         const action = el('td');
         if (!entry.cancelado_em) {
           const cancel = el('button','Cancelar lançamento');
@@ -1987,8 +2015,8 @@ async function feedFactory(view, version) {
         if (mode === 'venda') cells.push(item.cliente || '—',money(item.valor_total));
         if (mode === 'consumo') cells.push(item.destino);
         if (mode === 'producao') cells.push(item.valor_total === null ? '—' : money(item.valor_total));
-        cells.push(item.observacao || '—',item.cancelado_em ? 'Cancelado · ' + item.cancelamento_motivo : 'Registrado');
-        row.append(...cells.map(value=>el('td',value)));
+        cells.push(item.observacao || '—');
+        row.append(...cells.map(value=>el('td',value)),movementStatus(item));
         const action = el('td');
         if (!item.cancelado_em) {
           const cancel = el('button','Cancelar lançamento');

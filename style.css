@@ -28,3 +28,29 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 
 .reversal-confirmation { display: flex; gap: 8px; margin: 12px 0; align-items: baseline; }
 .reversal-confirmation input { width: auto; margin: 0; }
+
+.investment-box {
+  margin: 20px 0 26px;
+  padding: 14px 16px;
+  border: 1px solid #dce4da;
+  border-radius: 10px;
+}
+.investment-box summary { cursor: pointer; color: var(--green); font-weight: 700; }
+.investment-box form button { align-self: end; }
+.investment-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+.investment-filters button { margin: 0; }
+.investment-table td:first-child strong { display: block; min-width: 160px; white-space: normal; }
+.investment-table td:first-child > span { color: #59665b; }
+.investment-status { display: inline-block; padding: 4px 10px; border-radius: 12px; background: #edf2eb; }
+.investment-vencido { background: #fbe8e5; color: #8f2921; }
+.investment-parcial { background: #fcf2d7; color: #664a12; }
+.investment-quitado { background: #e6f5e9; color: #164b2c; }
+@media (max-width: 600px) {
+  .investment-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .investment-filters button { grid-column: 1 / -1; justify-self: start; }
+}

@@ -12,3 +12,16 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   border-left: 4px solid #22834a;
   color: #164b2c;
 }
+
+.rearing-feed {
+  padding: 14px 16px;
+  border: 1px solid #dce4da;
+  border-radius: 10px;
+}
+.rearing-feed summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--green);
+}
+.rearing-feed tfoot { font-weight: 700; }
+.rearing-lot-actions { grid-column: 1 / -1; }

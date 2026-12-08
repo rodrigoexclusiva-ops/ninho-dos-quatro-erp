@@ -34,11 +34,12 @@ async function start() {
   $('who').textContent = profile.nome + ' | ' + profile.perfil;
   const admin = profile.perfil === 'administrador';
   const modules = admin
-    ? ['painel', 'dre', 'configuracoes', 'simulador', ...Object.keys(defs).flatMap(key => key === 'racao' ? [key, 'fabrica_racao'] : [key])]
+    ? ['painel', 'dre', 'relatorios', 'configuracoes', 'simulador', ...Object.keys(defs).flatMap(key => key === 'racao' ? [key, 'fabrica_racao'] : [key])]
     : access[profile.perfil] || [];
   const moduleLabels = {
     painel: 'Visão geral',
     dre: 'DRE',
+    relatorios: 'Relatórios',
     configuracoes: 'Configurações administrativas',
     simulador: 'Simulador financeiro',
     fabrica_racao: 'Fábrica de ração'
@@ -2271,11 +2272,15 @@ async function show(key, page = 0, teamResult) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.module === key));
   msg('');
   const view = $('view');
-  const headings = {painel: 'Visão geral', dre: 'DRE gerencial', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
+  const headings = {painel: 'Visão geral', dre: 'DRE gerencial', relatorios: 'Relatórios', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
   const manager = profile.perfil === 'gerente';
   view.replaceChildren(el('h2', manager && key === 'vendas' ? 'Autorizações de desconto' : defs[key]?.[0] || headings[key]));
   if (key === 'configuracoes') return settings(view);
   if (key === 'simulador') return simulator(view);
+  if (key === 'relatorios') {
+    if (profile.perfil === 'administrador') return companyReports(view,version);
+    return;
+  }
   if (key === 'painel' || key === 'dre') {
     if (profile.perfil === 'administrador') return companyFinance(view,key,version);
     return;
@@ -2739,6 +2744,168 @@ function companyCostsPanel() {
     await load('Custo registrado.');
   }),monthForm,result,newInvestmentForm('configuracoes'));
   return {section,load};
+}
+
+const reportTypes = {
+  vendas:'Vendas de ovos',
+  producao:'Produção e mortalidade',
+  estoque:'Estoque e plantel',
+  financeiro:'Financeiro e DRE'
+};
+const reportNumbers = new Intl.NumberFormat('pt-BR',{maximumFractionDigits:3});
+const reportDecimals = new Intl.NumberFormat('pt-BR',{useGrouping:false,maximumFractionDigits:3});
+
+function reportSections(type,data) {
+  if (type === 'vendas') return [{
+    title:'Vendas de ovos entregues por produto',
+    columns:['Produto','Linha','Entregas','Embalagens','Ovos com contagem registrada','Receita (R$)'],
+    moneyColumns:[5],
+    values:data.registros.map(item=>[item.produto,lineLabel(item.linha),item.entregas,item.embalagens,item.ovos,item.receita])
+  }];
+  if (type === 'producao') return [{
+    title:'Produção e mortalidade aprovadas por lote',
+    columns:['Lote','Coletas','Ovos coletados','Ovos descartados','Ração consumida (kg)','Registros de mortalidade','Aves perdidas'],
+    values:data.registros.map(item=>[item.lote,item.coletas,item.ovos,item.descartados,item.racao,item.ocorrencias,item.perdas])
+  }];
+  if (type === 'estoque') return [{
+    title:'Estoque de ovos por linha',
+    columns:['Linha','Ovos em estoque'],
+    values:data.registros.map(item=>[lineLabel(item.linha),item.quantidade])
+  },{
+    title:'Plantel ativo por lote',
+    columns:['Lote','Aves alojadas inicialmente','Perdas aprovadas','Aves atuais'],
+    values:data.plantel.map(item=>[item.lote,item.quantidade_inicial,item.mortalidade_aprovada,item.quantidade_atual])
+  }];
+  return [{
+    title:'DRE gerencial',
+    columns:['Demonstrativo','Valor (R$)'],
+    moneyColumns:[1],
+    values:dreRows(data).map(([label,value])=>[label,value])
+  },{
+    title:'Custos por categoria',
+    columns:['Categoria','Total (R$)'],
+    moneyColumns:[1],
+    values:data.categorias.map(item=>[item.categoria,item.total])
+  },{
+    title:'Fluxo de caixa registrado',
+    columns:['Movimento','Valor (R$)'],
+    moneyColumns:[1],
+    values:[['Recebimentos confirmados',data.entradas],['Despesas pagas',-data.despesas_pagas],
+      ['Comissões pagas',-data.comissoes_pagas],['Investimentos pagos',-data.investimentos_pagos],
+      ['Saldo de caixa do período',data.caixa]]
+  }];
+}
+
+function reportCsv(sections,period) {
+  const quote = value => {
+    if (value === null || value === undefined) return '""';
+    const cell = typeof value === 'number' ? reportDecimals.format(value) : String(value).replace(/^(?=\s*[=+@-])/,"'");
+    return '"' + cell.replaceAll('"','""') + '"';
+  };
+  const csvRow = values => values.map(quote).join(';');
+  return [csvRow([period]),...sections.flatMap(section=>[
+    '',csvRow([section.title]),csvRow(section.columns),...section.values.map(csvRow)
+  ])].join('\r\n');
+}
+
+async function companyReports(view,version) {
+  const form = el('form');
+  form.className = 'company-month report-filters';
+  const type = investmentField(form,'Relatório','relatorio','select');
+  for (const [value,label] of Object.entries(reportTypes)) addOption(type,value,label);
+  type.value = 'vendas';
+  const month = investmentField(form,'Mês de referência','mes','month',financeMonth,true);
+  month.max = today().slice(0,7);
+  const monthLabel = month.parentElement;
+  const output = el('section');
+  output.setAttribute('aria-live','polite');
+  form.append(el('button','Gerar relatório'));
+  view.append(form,output);
+  let sequence = 0;
+  const current = token => version === loadVersion && token === sequence;
+  const load = async () => {
+    const token = ++sequence;
+    const selected = type.value;
+    const reference = selected === 'estoque' ? today().slice(0,7) : month.value;
+    output.textContent = 'Carregando relatório…';
+    try {
+      const response = selected === 'financeiro'
+        ? await db.rpc('ninho_painel_empresa',{p_mes:reference+'-01'})
+        : await db.rpc('ninho_relatorio_operacional',{p_mes:reference+'-01',p_tipo:selected});
+      if (!current(token)) return;
+      output.replaceChildren();
+      if (response.error || !response.data) {
+        output.append(el('p',response.error?.code === 'PGRST202'
+          ? 'Aplique no Supabase a atualização do relatório selecionado.'
+          : response.error?.message || 'Não foi possível gerar o relatório.'));
+        return;
+      }
+      const data = response.data;
+      const period = selected === 'estoque' ? 'Posição atual em '+investmentDate(data.hoje)
+        : 'Período de '+investmentDate(data.mes)+' a '+investmentDate(data.ate);
+      output.append(el('h3',reportTypes[selected]),el('p',period));
+      if (selected === 'vendas') {
+        output.append(financialCards([
+          ['Pedidos entregues',reportNumbers.format(data.resumo.entregas)],
+          ['Embalagens entregues',reportNumbers.format(data.resumo.embalagens)],
+          ['Receita de ovos',money(data.resumo.receita)]
+        ]));
+        if (data.resumo.vendas_sem_contagem) output.append(el('p',
+          `${data.resumo.vendas_sem_contagem} venda(s) antiga(s) têm quantidade em embalagens, sem contagem histórica de ovos.`));
+      }
+      if (selected === 'producao') output.append(financialCards([
+        ['Ovos coletados',reportNumbers.format(data.resumo.ovos)],
+        ['Ovos descartados',reportNumbers.format(data.resumo.descartados)],
+        ['Aves perdidas',reportNumbers.format(data.resumo.perdas)],
+        ['Ração consumida',kilos(data.resumo.racao)]
+      ]));
+      if (selected === 'estoque') output.append(financialCards([
+        ['Ovos em estoque',reportNumbers.format(data.resumo.ovos)],
+        ['Aves no plantel ativo',reportNumbers.format(data.plantel.reduce((sum,item)=>sum+Number(item.quantidade_atual),0))]
+      ]));
+      const sections = reportSections(selected,data);
+      for (const section of sections) {
+        output.append(el('h3',section.title));
+        if (!section.values.length) {
+          output.append(el('p','Nenhum registro para exibir.'));
+          continue;
+        }
+        const table = investmentTable(section.columns);
+        for (const values of section.values) {
+          const row = el('tr');
+          values.forEach((value,index)=>row.append(el('td',value == null ? '—'
+            : section.moneyColumns?.includes(index) ? money(value)
+            : typeof value === 'number' ? reportNumbers.format(value) : value)));
+          table.body.append(row);
+        }
+        output.append(table.wrapper);
+      }
+      if (selected === 'financeiro') output.append(financialReview(data));
+      const download = el('button','Exportar CSV');
+      download.onclick = () => {
+        const link = el('a');
+        link.download = 'ninho-'+selected+'-'+(selected==='estoque' ? data.hoje : reference)+'.csv';
+        link.href = URL.createObjectURL(new Blob(['\ufeff',reportCsv(sections,period)],{type:'text/csv;charset=utf-8'}));
+        link.click();
+        URL.revokeObjectURL(link.href);
+      };
+      const print = el('button','Imprimir / salvar PDF');
+      print.onclick = () => window.print();
+      output.append(download,print);
+    } catch (error) {
+      if (current(token)) output.textContent = error.message;
+    }
+  };
+  type.onchange = () => {
+    monthLabel.hidden = type.value==='estoque';
+    month.disabled = monthLabel.hidden;
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (type.value!=='estoque') financeMonth = month.value;
+    load();
+  };
+  await load();
 }
 
 function simulator(view) {

@@ -118,3 +118,10 @@ dialog dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .company-financial-table .financial-subtotal { font-weight: 700; background: #edf2eb; }
 .company-costs { margin-top: 26px; }
 @media print { .company-month { display: none; } }
+
+@media print {
+  .report-filters { display: none; }
+  .investment-table { overflow: visible; }
+  .investment-table tr { break-inside: avoid; }
+  .investment-table td, .investment-table th { white-space: normal; }
+}

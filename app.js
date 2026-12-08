@@ -34,7 +34,8 @@ async function start() {
   $('who').textContent = profile.nome + ' | ' + profile.perfil;
   const admin = profile.perfil === 'administrador';
   const modules = admin
-    ? ['painel', 'dre', 'relatorios', 'configuracoes', 'simulador', ...Object.keys(defs).flatMap(key => key === 'racao' ? [key, 'fabrica_racao'] : key === 'despesas' ? [key,'pagamentos'] : key === 'recebimentos' ? [key,'receitas'] : [key])]
+    ? ['painel', 'dre', 'relatorios', 'configuracoes', 'simulador', ...Object.keys(defs).flatMap(key => key === 'racao' ? [key, 'fabrica_racao'] : key === 'despesas' ? [key,'pagamentos'] : key === 'recebimentos' ? [key,'receitas']
+      : key === 'estoque' ? [key,'rastreabilidade'] : key === 'vendas' ? [key,'entregas'] : [key])]
     : access[profile.perfil] || [];
   const moduleLabels = {
     painel: 'Visão geral',
@@ -42,6 +43,8 @@ async function start() {
     relatorios: 'Relatórios',
     pagamentos: 'Pagamentos',
     receitas: 'Receitas recebidas',
+    rastreabilidade: 'Rastreabilidade',
+    entregas: 'Entregas e recorrências',
     configuracoes: 'Configurações administrativas',
     simulador: 'Simulador financeiro',
     fabrica_racao: 'Fábrica de ração'
@@ -117,7 +120,8 @@ const labels = {
   vendedor_id: 'Vendedor', usuario_id: 'Registrado por', registrado_por: 'Registrado por',
   tipo_pessoa:'Tipo de pessoa', modalidade_compra:'Modalidade de compra', whatsapp:'WhatsApp',
   administrador_id: 'Administrador', tipo_racao:'Ração comprada', quantidade_kg:'Quantidade (kg)',
-  forma_pagamento:'Forma de pagamento', custo_kg:'Custo por kg (R$)', movimentacao:'Movimentação', fornecedor:'Fornecedor'
+  forma_pagamento:'Forma de pagamento', entrega_prevista:'Entrega prevista', recebido_por:'Recebido por',
+  custo_kg:'Custo por kg (R$)', movimentacao:'Movimentação', fornecedor:'Fornecedor'
 };
 
 const wholeFields = new Set([
@@ -819,7 +823,15 @@ function rowActions(key, row, container) {
     if (row.cancelado_em) return;
     add(key === 'lotes' ? 'Cancelar lote' : 'Cancelar produto', () => cancelCatalogRecord(key, row));
   }
-  if (key === 'vendas' && row.status === 'aprovado') {
+  if (key === 'vendas' && 'rastreio_obrigatorio' in row) {
+    if (['aprovado','entregue'].includes(row.status)) add('Rastrear ovos',()=>saleTraceDialog(row));
+    if (['pendente','aprovado'].includes(row.status) && !row.saida_para_entrega_em) {
+      add('Agendar entrega',()=>saleDeliveryDialog(row,'agendar',()=>show(key)));
+    }
+    if (row.status === 'aprovado') {
+      add('Registrar entrega',()=>saleDeliveryDialog(row,'entregar',()=>show(key)));
+    }
+  } else if (key === 'vendas' && row.status === 'aprovado') {
     add('Registrar entrega', async () => {
       if (confirm('Confirmar a entrega desta venda?')) {
         await completeAction(key, () => update({status: 'entregue', data_entrega: today()}, ['status', 'aprovado']), 'Entrega registrada.');
@@ -939,7 +951,7 @@ function commissionPayment(row) {
 function recordColumns(key, row) {
   return Object.keys(row).filter(column =>
     (column !== 'id' || !personRecords.has(key))
-    && !['linha_estornavel', 'ovos_estornaveis', 'cancelado_por', 'chave_operacao', 'venda_relacionada'].includes(column));
+    && !['linha_estornavel', 'ovos_estornaveis', 'cancelado_por', 'chave_operacao', 'venda_relacionada', 'rastreio_obrigatorio', 'pedido_recorrente_id'].includes(column));
 
 }
 
@@ -2005,6 +2017,423 @@ function readyFeedPurchase(options) {
   return form;
 }
 
+function operationInput(form,label,name,type,value='',required=false) {
+  return investmentField(form,label,name,type,value,required);
+}
+
+function operationNumber(form,label,name,step='1',value='',required=true) {
+  const input = operationInput(form,label,name,'number',value,required);
+  input.step = step;
+  input.min = step;
+  return input;
+}
+
+function operationTable(container,headers,rows) {
+  if (!rows.length) {
+    container.append(el('p','Nenhum registro para exibir.'));
+    return;
+  }
+  const {wrapper,body} = investmentTable(headers);
+  for (const values of rows) {
+    const row = el('tr');
+    for (const value of values) {
+      const cell = el('td');
+      cell.append(typeof value === 'object' && value !== null ? value : String(value ?? '—'));
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  container.append(wrapper);
+}
+
+function operationForm(form,label,task) {
+  const error = el('p');
+  error.className = 'editmsg price-note';
+  error.setAttribute('role','alert');
+  const submit = el('button',label);
+  form.append(error,submit);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    error.textContent = '';
+    try {
+      await task(Object.fromEntries(new FormData(form)));
+    } catch (failure) {
+      error.textContent = failure.message;
+    } finally {
+      submit.disabled = false;
+    }
+  };
+}
+
+function operationDialog(title,body) {
+  const dialog = el('dialog');
+  const close = el('button','Fechar');
+  close.type = 'button';
+  close.onclick = () => dialog.close();
+  dialog.append(el('h2',title),body,close);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
+async function operationRpc(name,args = {}) {
+  const {data,error} = await db.rpc(name,args);
+  if (error) throw new Error(error.code === 'PGRST202' ? 'Aplique no Supabase a atualização da operação da granja.' : error.message);
+  return data;
+}
+
+function flockTraceForm(coletas,refresh) {
+  const form = el('form');
+  form.className = 'grid';
+  operationInput(form,'Código do lote de ovos','codigo','text','',true).maxLength = 60;
+  const source = operationInput(form,'Coleta aprovada','coleta','select','',true);
+  addOption(source,'','Selecione a coleta');
+  for (const item of coletas) {
+    if (item.premium<=0 && item.tradicional<=0) continue;
+    addOption(source,item.id,item.lote+' · '+investmentDate(item.data)+' · coleta nº '+item.id);
+  }
+  const line = operationInput(form,'Linha de ovos','linha','select','',true);
+  for (const key of ['premium','tradicional']) addOption(line,key,lineLabel(key));
+  const quantity = operationNumber(form,'Ovos embalados','ovos');
+  const date = operationInput(form,'Data da embalagem','embalagem','date',today(),true);
+  date.max = today();
+  operationInput(form,'Validade informada','validade','date');
+  const hint = el('p');
+  hint.className = 'note price-note';
+  const update = () => {
+    const item = coletas.find(row=>String(row.id)===source.value);
+    if (!item) {
+      hint.textContent = 'Escolha uma coleta aprovada para identificar o lote de origem.';
+      quantity.removeAttribute('max');
+      return;
+    }
+    quantity.max = String(item[line.value]);
+    hint.textContent = lineLabel(line.value)+' · '+item[line.value]+' ovos disponíveis nesta coleta';
+    date.min = item.data;
+  };
+  source.onchange = line.onchange = update;
+  form.append(hint);
+  update();
+  operationForm(form,'Cadastrar lote de ovos',async data=>{
+    await operationRpc('ninho_criar_lote_ovos',{p_codigo:data.codigo,p_producao:data.coleta,
+      p_linha:data.linha,p_ovos:Number(data.ovos),p_embalagem:data.embalagem,p_validade:data.validade||null});
+    await refresh();
+    msg('Lote de ovos rastreável cadastrado.');
+  });
+  return form;
+}
+
+async function flockTraceView(view,version) {
+  const content = el('section');
+  const search = el('form');
+  search.className = 'company-month';
+  const code = operationInput(search,'Buscar código do lote de ovos','codigo','search');
+  code.placeholder = 'Ex. OVO-001';
+  const records = el('section');
+  const collection = el('details');
+  collection.className = 'investment-box';
+  const collectionBody = el('div');
+  collection.append(el('summary','Novo lote de ovos embalados'),collectionBody);
+  content.append(collection,search,records);
+  view.append(content);
+
+  let sequence = 0;
+  const refresh = async (query = '') => {
+    const request = ++sequence;
+    try {
+      const data = await operationRpc('ninho_rastreabilidade',{p_codigo:query || null,p_venda:null});
+      if (version!==loadVersion || request!==sequence) return;
+      records.replaceChildren();
+      collectionBody.replaceChildren(flockTraceForm(data.coletas,()=>refresh()));
+      operationTable(records,['Código do lote','Lote de aves','Coleta','Linha','Ovos embalados','Saldo rastreável','Validade'],
+        data.lotes.map(item=>[item.codigo,item.lote_aves,investmentDate(item.coleta),lineLabel(item.linha),item.ovos,item.saldo,
+          investmentDate(item.validade)]));
+      if (query) {
+        records.append(el('h3','Vendas vinculadas ao lote '+query));
+        operationTable(records,['Venda','Comprador','Ovos','Situação','Data da entrega'],
+          data.compradores.map(item=>['Venda nº '+item.venda,item.comprador,item.ovos,
+            item.status==='cancelado' ? cancellationBadge() : item.status,investmentDate(item.data_entrega)]));
+      }
+    } catch (error) {
+      if (version===loadVersion && request===sequence) records.textContent = error.message;
+    }
+  };
+  operationForm(search,'Buscar lote',()=>refresh(code.value.trim()));
+  await refresh();
+}
+
+async function saleTraceDialog(sale) {
+  const area = el('div');
+  const dialog = operationDialog('Rastrear ovos · Venda nº '+sale.id,area);
+  const mutable = sale.status==='aprovado' && !sale.saida_para_entrega_em;
+  const filter = el('form');
+  filter.className = 'company-month';
+  const code = operationInput(filter,'Filtrar pelo código do lote','codigo','search');
+  const result = el('div');
+  area.append(filter,result);
+  const load = async (query = '') => {
+    const data = await operationRpc('ninho_rastreabilidade',{p_codigo:query||null,p_venda:sale.id});
+    if (!dialog.open) return;
+    result.replaceChildren();
+    const linked = data.vinculos.reduce((total,row)=>total+Number(row.ovos),0);
+    result.append(el('p',linked+' de '+(sale.ovos_movimentados ?? '—')+' ovos vinculados'));
+    operationTable(result,['Lote de ovos','Ovos vinculados'],data.vinculos.map(row=>[row.codigo,row.ovos]));
+    if (!mutable) return;
+    const form = el('form');
+    form.className = 'grid';
+    const lots = operationInput(form,'Lote de ovos','lote','select','',true);
+    addOption(lots,'','Selecione um lote');
+    for (const row of data.lotes) {
+      const existing = data.vinculos.find(v=>v.id===row.id);
+      if (row.saldo>0 || existing) addOption(lots,row.id,row.codigo+' · '+row.lote_aves+' · saldo '+row.saldo);
+    }
+    const quantity = operationNumber(form,'Ovos para esta venda (0 remove vínculo)','ovos');
+    quantity.min = '0';
+    lots.onchange = () => {
+      const existing = data.vinculos.find(row=>String(row.id)===lots.value);
+      quantity.value = existing ? String(existing.ovos) : '';
+    };
+    operationForm(form,'Salvar vínculo',async fields=>{
+      await operationRpc('ninho_vincular_lote_venda',{p_venda:sale.id,p_lote:fields.lote,p_ovos:Number(fields.ovos)});
+      await load(query);
+    });
+    result.append(form);
+  };
+  operationForm(filter,'Buscar lote',()=>load(code.value.trim()));
+  try { await load(); } catch (error) { result.textContent = error.message; }
+}
+
+function saleDeliveryDialog(sale,action,refresh) {
+  const titles = {agendar:'Agendar entrega',sair:'Marcar saída para entrega',entregar:'Confirmar entrega'};
+  const form = el('form');
+  form.className = 'grid';
+  if (action==='agendar') {
+    const date = operationInput(form,'Data prevista','data','date',sale.entrega_prevista||sale.data_entrega||today(),true);
+    date.min = today();
+    operationInput(form,'Janela de entrega','janela','text',sale.janela_entrega||'').maxLength = 100;
+    operationInput(form,'Responsável pela entrega','responsavel','text',sale.responsavel_entrega||'').maxLength = 120;
+  }
+  if (action==='entregar') operationInput(form,'Recebido por','recebido_por','text','',true).maxLength = 120;
+  const body = el('div');
+  body.append(el('p','Venda nº '+sale.id),form);
+  const dialog = operationDialog(titles[action],body);
+  operationForm(form,'Confirmar',async data=>{
+    await operationRpc('ninho_acao_entrega',{p_venda:sale.id,p_acao:action,p_data:data.data||null,
+      p_janela:data.janela||null,p_responsavel:data.responsavel||null,p_recebido_por:data.recebido_por||null});
+    dialog.close();
+    await refresh();
+  });
+}
+
+function recurringOrderForm(clients,products,refresh) {
+  const form = el('form');
+  form.className = 'grid';
+  const customer = operationInput(form,'Cliente','cliente','select','',true);
+  addOption(customer,'','Selecione o cliente');
+  for (const item of clients) addOption(customer,item.id,item.nome);
+  const product = operationInput(form,'Produto','produto','select','',true);
+  addOption(product,'','Selecione o produto');
+  for (const item of products) addOption(product,item.id,item.nome);
+  operationNumber(form,'Embalagens por pedido','quantidade');
+  const price = operationNumber(form,'Preço por embalagem (R$)','preco','0.01');
+  product.onchange = () => {
+    const item = products.find(row=>String(row.id)===product.value);
+    price.value = item ? String(item.preco) : '';
+  };
+  salePaymentField(form,'forma','Forma de pagamento',null,true);
+  const start = operationInput(form,'Primeira entrega','primeira','date',today(),true);
+  start.min = today();
+  const frequency = operationInput(form,'Frequência','frequencia','select','',true);
+  for (const [id,label] of [['semanal','Semanal'],['quinzenal','Quinzenal (a cada 14 dias)'],['mensal','Mensal']]) addOption(frequency,id,label);
+  const key = crypto.randomUUID();
+  operationForm(form,'Cadastrar pedido recorrente',async data=>{
+    await operationRpc('ninho_salvar_pedido_recorrente',{p_cliente:data.cliente,p_produto:data.produto,
+      p_quantidade:Number(data.quantidade),p_preco:data.preco,p_forma:data.forma,p_primeiro:data.primeira,
+      p_frequencia:data.frequencia,p_chave:key});
+    await refresh();
+    msg('Pedido recorrente cadastrado.');
+  });
+  return form;
+}
+
+async function deliveryAgenda(view,version) {
+  const dateLimit = new Date(today()+'T00:00:00Z');
+  dateLimit.setUTCDate(dateLimit.getUTCDate()+7);
+  const filters = el('form');
+  filters.className = 'company-month';
+  const start = operationInput(filters,'De','inicio','date',today(),true);
+  const end = operationInput(filters,'Até','fim','date',dateLimit.toISOString().slice(0,10),true);
+  const recurrence = el('details');
+  recurrence.className = 'investment-box';
+  const recurringContent = el('div');
+  recurrence.append(el('summary','Pedidos recorrentes'),recurringContent);
+  const agenda = el('section');
+  view.append(recurrence,filters,agenda);
+  let options;
+  let sequence = 0;
+  const refresh = async () => {
+    const token = ++sequence;
+    try {
+      const [data,choices] = await Promise.all([
+        operationRpc('ninho_agenda_entregas',{p_inicio:start.value,p_fim:end.value}),
+        options ? Promise.resolve(options) : referenceChoices('vendas',['cliente_id','produto_id'])
+      ]);
+      if (version!==loadVersion || token!==sequence) return;
+      options = choices;
+      recurringContent.replaceChildren(recurringOrderForm(choices.cliente_id,choices.produto_id,refresh));
+      const generateForm = el('form');
+      generateForm.className = 'company-month';
+      operationForm(generateForm,'Gerar pedidos até a data final',async()=>{
+        const generated = await operationRpc('ninho_gerar_pedidos_recorrentes',{p_ate:end.value});
+        await refresh();
+        msg(generated.gerados+' pedido(s) pendente(s) gerado(s).'+
+          (generated.limite ? ' Gere novamente para continuar.' : '')+
+          generated.falhas.map(item=>' Recorrência nº '+item.id+' — '+item.erro).join(''));
+      });
+      recurringContent.append(generateForm);
+      operationTable(recurringContent,['Cliente','Produto','Embalagens','Frequência','Próxima entrega','Situação','Ações'],
+        data.recorrencias.map(item=>{
+          const action = el('span');
+          if (item.ativo) {
+            const pause = el('button','Pausar');
+            pause.onclick = async()=>{
+              if (!window.confirm('Pausar os próximos pedidos deste cliente?')) return;
+              try {
+                await operationRpc('ninho_pausar_pedido_recorrente',{p_id:item.id});
+                await refresh();
+              } catch (error) { msg(error.message); }
+            };
+            action.append(pause);
+          }
+          return [item.cliente,item.produto,item.quantidade,item.frequencia,investmentDate(item.proxima_entrega),
+            item.ativo ? 'Ativo' : 'Pausado',action];
+        }));
+      agenda.replaceChildren(el('h3','Agenda de entregas'));
+      if (data.sem_data) {
+        const missing = el('button',data.sem_data+' pedido(s) sem data · Abrir vendas');
+        missing.onclick = ()=>show('vendas');
+        agenda.append(missing);
+      }
+      if (data.entregas.length===300) agenda.append(el('p','A lista mostra até 300 pedidos. Reduza o intervalo para consultar os demais.'));
+      operationTable(agenda,['Data prevista','Venda e cliente','Endereço','Janela e responsável','Produto','Situação','Ações'],
+        data.entregas.map(item=>{
+          const actions = el('div');
+          const add = (label,fn)=>{
+            const button = el('button',label);
+            button.onclick = fn;
+            actions.append(button);
+          };
+          if (item.status==='aprovado') {
+            add('Rastrear ovos',()=>saleTraceDialog(item));
+            if (!item.saida_para_entrega_em) add('Marcar saída',()=>saleDeliveryDialog(item,'sair',refresh));
+            add('Confirmar entrega',()=>saleDeliveryDialog(item,'entregar',refresh));
+          }
+          if (!item.saida_para_entrega_em && item.status!=='entregue') add('Agendar',()=>saleDeliveryDialog(item,'agendar',refresh));
+          const status = item.status==='entregue' ? 'Entregue'+(item.recebido_por ? ' · '+item.recebido_por : '')
+            : item.saida_para_entrega_em ? 'Em rota' : item.status==='aprovado' ? 'Aprovado' : 'Pendente';
+          return [investmentDate(item.dia),item.cliente+' · Venda nº '+item.id,item.endereco,
+            [item.janela_entrega,item.responsavel_entrega].filter(Boolean).join(' · '),item.produto+' · '+item.quantidade+' emb.',
+            status,actions];
+        }));
+    } catch (error) {
+      if (version===loadVersion && token===sequence) agenda.textContent = error.message;
+    }
+  };
+  operationForm(filters,'Consultar agenda',refresh);
+  await refresh();
+}
+
+async function ingredientsView(content,isCurrent) {
+  const body = el('section');
+  content.replaceChildren(el('h3','Estoque e custo dos ingredientes'),body);
+  const refresh = async () => {
+    const data = await operationRpc('ninho_dados_ingredientes_fabrica');
+    if (!isCurrent()) return;
+    body.replaceChildren();
+    const form = el('form');
+    form.className = 'grid';
+    const name = operationInput(form,'Ingrediente','nome','text','',true);
+    name.maxLength = 120;
+    name.setAttribute('list','ninho-lista-ingredientes');
+    const suggestions = el('datalist');
+    suggestions.id = 'ninho-lista-ingredientes';
+    for (const item of data.estoque) addOption(suggestions,item.nome,item.nome);
+    operationNumber(form,'Quantidade recebida (kg)','kg','0.001');
+    const cost = operationNumber(form,'Valor total da entrada (R$)','valor','0.01');
+    cost.min = '0';
+    const date = operationInput(form,'Data da entrada','data','date',today(),true);
+    date.max = today();
+    operationInput(form,'Fornecedor ou referência','ref','text').maxLength = 150;
+    form.append(suggestions);
+    const key = crypto.randomUUID();
+    operationForm(form,'Registrar entrada',async values=>{
+      await operationRpc('ninho_entrada_ingrediente',{p_nome:values.nome,p_kg:values.kg,
+        p_valor:values.valor,p_data:values.data,p_ref:values.ref||null,p_chave:key});
+      await refresh();
+      msg('Entrada do ingrediente registrada.');
+    });
+    body.append(form,el('h3','Saldo e custo médio'));
+    operationTable(body,['Ingrediente','Saldo','Custo médio por kg','Valor em estoque'],data.estoque.map(item=>[
+      item.nome,kilos(item.saldo_kg),item.custo_kg==null ? '—' : money(item.custo_kg),money(item.custo_saldo)
+    ]));
+    body.append(el('h3','Últimos movimentos de ingredientes'));
+    operationTable(body,['Data','Ingrediente','Movimentação','Quantidade','Valor','Referência'],data.movimentos.map(item=>[
+      investmentDate(item.data),item.nome,
+      ({entrada:'Entrada',fabricacao:'Consumo na fabricação',devolucao:'Devolução ao estoque'})[item.tipo],
+      kilos(item.quantidade_kg),money(item.custo),
+      [item.referencia,item.producao_racao_id ? 'Fabricação nº '+item.producao_racao_id : ''].filter(Boolean).join(' · ')
+    ]));
+  };
+  try { await refresh(); } catch (error) { if (isCurrent()) body.textContent = error.message; }
+}
+
+function recipeProductionFields(form,amount,manualPrice,data,updateManualTotal) {
+  const choice = operationInput(form,'Receita a fabricar','receita','select');
+  addOption(choice,'','Produção avulsa');
+  for (const recipe of data.receitas) {
+    addOption(choice,recipe.id,recipe.nome+' · '+feedPhases[recipe.fase]+' · versão '+recipe.versao);
+  }
+  const extra = operationNumber(form,'Outros custos do lote (R$, opcional)','extra','0.01','',false);
+  extra.min = '0';
+  const estimate = el('p');
+  estimate.className = 'note price-note';
+  estimate.setAttribute('role','status');
+  form.append(estimate);
+  const calculate = () => {
+    const recipe = data.receitas.find(row=>String(row.id)===choice.value);
+    manualPrice.disabled = Boolean(recipe);
+    updateManualTotal();
+    manualPrice.parentElement.hidden = Boolean(recipe);
+    extra.disabled = !recipe;
+    extra.parentElement.hidden = !recipe;
+    if (!recipe) { estimate.textContent = ''; return; }
+    const kg = amount.valueAsNumber;
+    if (!Number.isFinite(kg) || kg<0.001 || kg>=1000000000 || Math.round(kg*1000)/1000!==kg) {
+      estimate.textContent = 'Informe o peso para calcular os ingredientes.';
+      return;
+    }
+    const weights = batchIngredients(recipe.ingredientes,kg);
+    let total = 0;
+    const missing = [];
+    recipe.ingredientes.forEach((item,index)=>{
+      if (weights[index]===0) return;
+      const current = data.estoque.find(row=>row.nome.toLowerCase()===item.nome.toLowerCase());
+      if (!current || Number(current.saldo_kg)<weights[index]) missing.push(item.nome+' ('+kilos(weights[index])+')');
+      else total += weights[index]*Number(current.custo_kg);
+    });
+    estimate.textContent = missing.length
+      ? 'Estoque insuficiente para '+missing.join(', ')+'.'
+      : 'Custo estimado do lote · '+money(total+(extra.valueAsNumber || 0));
+  };
+  choice.onchange = extra.oninput = calculate;
+  amount.addEventListener('input',calculate);
+  calculate();
+  return choice;
+}
+
 const factoryModes = {
   producao: {label:'Produção', movement:'Registrar produção', receipt:'Produção registrada.'},
   venda: {label:'Vendas', movement:'Registrar venda de ração', receipt:'Venda de ração registrada.'},
@@ -2015,7 +2444,7 @@ function kilos(value) {
   return Number(value).toLocaleString('pt-BR',{maximumFractionDigits:3}) + ' kg';
 }
 
-function feedFactoryForm(type, feeds, clients, refresh) {
+function feedFactoryForm(type, feeds, clients, refresh, ingredientData) {
   const mode = factoryModes[type];
   const form = el('form');
   form.className = 'grid';
@@ -2049,15 +2478,16 @@ function feedFactoryForm(type, feeds, clients, refresh) {
   const total = el('p');
   total.className = 'note price-note';
   total.setAttribute('role','status');
+  const updateManualTotal = () => {
+    total.textContent = price && !price.disabled && Number.isFinite(amount.valueAsNumber) && Number.isFinite(price.valueAsNumber)
+      ? (type === 'venda' ? 'Total da venda' : 'Custo total') + ' · ' + money(amount.valueAsNumber * price.valueAsNumber) : '';
+  };
   if (price) {
-    const update = () => {
-      total.textContent = Number.isFinite(amount.valueAsNumber) && Number.isFinite(price.valueAsNumber)
-        ? (type === 'venda' ? 'Total da venda' : 'Custo total') + ' · ' + money(amount.valueAsNumber * price.valueAsNumber) : '';
-    };
-    amount.addEventListener('input',update);
-    price.addEventListener('input',update);
+    amount.addEventListener('input',updateManualTotal);
+    price.addEventListener('input',updateManualTotal);
     form.append(total);
   }
+  if (type==='producao' && ingredientData) recipeProductionFields(form,amount,price,ingredientData,updateManualTotal);
   const error = el('p');
   error.className = 'editmsg price-note';
   error.setAttribute('role','alert');
@@ -2072,13 +2502,20 @@ function feedFactoryForm(type, feeds, clients, refresh) {
     event.preventDefault();
     if (save.disabled) return;
     const data = Object.fromEntries(new FormData(form));
-    pending ??= {p_id:data.racao,p_tipo:type,p_data:data.data,p_kg:data.kg,
-      p_valor_kg:data.valor_kg || null,p_cliente:data.cliente || null,
-      p_destino:data.destino || null,p_observacao:data.observacao || null,p_operacao:crypto.randomUUID()};
+    if (!pending) {
+      pending = data.receita
+        ? {procedure:'ninho_fabricar_com_receita',args:{
+            p_racao:data.racao,p_versao:data.receita,p_data:data.data,p_kg:data.kg,
+            p_extra:data.extra||'0',p_obs:data.observacao||null,p_chave:crypto.randomUUID()}}
+        : {procedure:'ninho_movimentar_fabrica',args:{
+            p_id:data.racao,p_tipo:type,p_data:data.data,p_kg:data.kg,
+            p_valor_kg:data.valor_kg||null,p_cliente:data.cliente||null,
+            p_destino:data.destino||null,p_observacao:data.observacao||null,p_operacao:crypto.randomUUID()}};
+    }
     save.disabled = true;
     error.textContent = '';
     try {
-      const result = await db.rpc('ninho_movimentar_fabrica',pending);
+      const result = await db.rpc(pending.procedure,pending.args);
       if (result.error) throw Object.assign(new Error(result.error.message),{code:result.error.code});
       await refresh(mode.receipt);
     } catch (failure) {
@@ -2121,7 +2558,7 @@ async function feedFactory(view, version) {
   let type = 'producao';
   let page = 0;
   let sequence = 0;
-  for (const [key,mode] of Object.entries({...factoryModes, formulacoes:{label:'Formulações'}})) {
+  for (const [key,mode] of Object.entries({...factoryModes, formulacoes:{label:'Formulações'}, ingredientes:{label:'Ingredientes'}})) {
     const button = el('button',mode.label);
     button.dataset.mode = key;
     button.onclick = () => {
@@ -2137,9 +2574,14 @@ async function feedFactory(view, version) {
     const mode = type;
     for (const button of navigation.children) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
     content.setAttribute('aria-busy','true');
-    const recipesOpen = mode === 'formulacoes';
-    for (const element of [cards,stockHeading,stock,catalog]) element.hidden = recipesOpen;
-    if (recipesOpen) {
+    const ownPanel = mode === 'formulacoes' || mode === 'ingredientes';
+    for (const element of [cards,stockHeading,stock,catalog]) element.hidden = ownPanel;
+    if (mode === 'ingredientes') {
+      await ingredientsView(content,()=>version===loadVersion && current===sequence);
+      if (version===loadVersion && current===sequence) content.setAttribute('aria-busy','false');
+      return;
+    }
+    if (mode === 'formulacoes') {
       await feedRecipes(content,()=>version === loadVersion && current === sequence,load);
       if (version === loadVersion && current === sequence) {
         content.setAttribute('aria-busy','false');
@@ -2193,21 +2635,24 @@ async function feedFactory(view, version) {
         return;
       }
     }
+    const ingredients = mode === 'producao' && racoes.length ? await db.rpc('ninho_dados_ingredientes_fabrica') : null;
     if (version !== loadVersion || current !== sequence) return;
     content.replaceChildren(el('h3',factoryModes[mode].label));
-    if (racoes.length) content.append(feedFactoryForm(mode,racoes,clients,load));
+    if (ingredients?.error && ingredients.error.code!=='PGRST202') content.append(el('p',ingredients.error.message));
+    if (racoes.length) content.append(feedFactoryForm(mode,racoes,clients,load,ingredients?.data));
     if (!registros.length) {
       content.append(el('p','Nenhum lançamento nesta área.'));
     } else {
       const table = investmentTable(['Data','Ração','Quantidade',...(
-        mode === 'venda' ? ['Cliente','Total da venda'] : mode === 'consumo' ? ['Destino'] : ['Custo total']),
+        mode === 'venda' ? ['Cliente','Total da venda'] : mode === 'consumo' ? ['Destino'] : ['Formulação','Custo total']),
         'Observação','Situação','Ações']);
       for (const item of registros.slice(0,20)) {
         const row = el('tr');
         const cells = [investmentDate(item.data),item.racao,kilos(item.quantidade_kg)];
         if (mode === 'venda') cells.push(item.cliente || '—',money(item.valor_total));
         if (mode === 'consumo') cells.push(item.destino);
-        if (mode === 'producao') cells.push(item.valor_total === null ? '—' : money(item.valor_total));
+        if (mode === 'producao') cells.push(item.formula ? item.formula+' · v'+item.formula_versao : 'Avulsa',
+          item.valor_total === null ? '—' : money(item.valor_total));
         cells.push(item.observacao || '—');
         row.append(...cells.map(value=>el('td',value)),movementStatus(item));
         const action = el('td');
@@ -2462,7 +2907,7 @@ async function show(key, page = 0, teamResult) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.module === key));
   msg('');
   const view = $('view');
-  const headings = {painel: 'Visão geral', dre: 'DRE gerencial', relatorios: 'Relatórios', pagamentos: 'Pagamentos', receitas: 'Receitas recebidas', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
+  const headings = {painel: 'Visão geral', dre: 'DRE gerencial', relatorios: 'Relatórios', pagamentos: 'Pagamentos', receitas: 'Receitas recebidas', rastreabilidade: 'Rastreabilidade de ovos', entregas: 'Entregas e recorrências', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
   const manager = profile.perfil === 'gerente';
   view.replaceChildren(el('h2', manager && key === 'vendas' ? 'Autorizações de desconto' : defs[key]?.[0] || headings[key]));
   if (key === 'configuracoes') return settings(view);
@@ -2485,6 +2930,8 @@ async function show(key, page = 0, teamResult) {
     }
     return;
   }
+  if (key === 'rastreabilidade' && admin) return flockTraceView(view,version);
+  if (key === 'entregas' && admin) return deliveryAgenda(view,version);
   if (key === 'pagamentos' && admin) return paymentsView(view,version);
   if (key === 'receitas' && admin) return paymentsView(view,version,'receitas');
   if (key === 'despesas' && admin) {

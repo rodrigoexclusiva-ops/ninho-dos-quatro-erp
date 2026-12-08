@@ -3342,6 +3342,7 @@ async function companyFinance(view, mode, version) {
   view.append(form);
   const periodLabel = el('p');
   const cards = el('section');
+  const breakEven = el('section');
   const graphs = el('section');
   const flock = el('div');
   flock.setAttribute('aria-live','polite');
@@ -3353,7 +3354,7 @@ async function companyFinance(view, mode, version) {
       selectedCompanyReport = 'lotes';
       show('relatorios');
     };
-    view.append(periodLabel,cards,graphs,output,el('h3','Produção e galpões'),flock,lotResults);
+    view.append(periodLabel,cards,breakEven,graphs,output,el('h3','Produção e galpões'),flock,lotResults);
   } else {
     view.append(output);
   }
@@ -3380,7 +3381,13 @@ async function companyFinance(view, mode, version) {
     const data = response.data;
     const period = 'Dados de ' + investmentDate(data.mes) + ' a ' + investmentDate(data.ate);
     if (mode === 'dre') {
-      output.append(el('p',period),renderDre(data),financialReview(data));
+      output.append(el('p',period),financialCards([
+        ['Receita bruta',money(data.receita)],
+        ['Receita líquida',money(Number(data.receita)-Number(data.tributos_vendas))],
+        ['Custos e despesas',money(Number(data.despesas)+Number(data.comissoes))],
+        ['Margem de contribuição',money(data.contribuicao),data.contribuicao<0],
+        ['Resultado líquido gerencial',money(data.resultado),data.resultado<0]
+      ]),renderDre(data),financialReview(data));
       const print = el('button','Imprimir / salvar PDF');
       print.onclick = () => window.print();
       output.append(print,openCosts);
@@ -3392,16 +3399,16 @@ async function companyFinance(view, mode, version) {
     const margin = data.receita>0 ? (Number(data.contribuicao)/Number(data.receita)).toLocaleString('pt-BR',
       {style:'percent',maximumFractionDigits:2}) : '—';
     const remaining = data.equilibrio === null ? null : Math.max(0,Number(data.equilibrio)-Number(data.receita));
-    output.append(el('h3','Ponto de equilíbrio'),financialCards([
+    breakEven.replaceChildren(el('h3','Ponto de equilíbrio'),financialCards([
       ['Custos do mês a cobrir',money(data.custos_base_mes)],
       ['Margem de contribuição',margin,data.contribuicao<0],
       ['Faturamento mínimo',data.equilibrio===null ? '—' : money(data.equilibrio)],
       [remaining===0 ? 'Meta de equilíbrio atingida' : 'Quanto falta vender',remaining===null ? '—' : money(remaining)]
     ]));
     if (data.equilibrio===null) {
-      output.append(el('p','O ponto de equilíbrio é calculado quando há receita, margem de contribuição positiva e custos do período classificados.'));
+      breakEven.append(el('p','O ponto de equilíbrio é calculado quando há receita, margem de contribuição positiva e custos do período classificados.'));
     } else {
-      output.append(el('p','Usa a margem apurada até a data e os custos fixos, despesas financeiras e depreciação lançados para o mês inteiro.'));
+      breakEven.append(el('p','Usa a margem apurada até a data e os custos fixos, despesas financeiras e depreciação lançados para o mês inteiro.'));
     }
     output.append(el('h3','Fluxo de caixa registrado'),financialCards([
       ['Recebimentos confirmados',money(data.entradas)],
@@ -3440,6 +3447,7 @@ async function companyFinance(view, mode, version) {
     });
     if (mode === 'dre') return finance;
 
+    breakEven.replaceChildren();
     const firstDay = reference+'-01';
     const endDate = new Date(firstDay+'T12:00:00Z');
     endDate.setUTCMonth(endDate.getUTCMonth()+1,0);

@@ -5,7 +5,7 @@ const openingUrl = new URL(window.location.href);
 const db = url && publishableKey ? createClient(url, publishableKey) : null;
 const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t, el=(tag,text)=>{const x=document.createElement(tag);if(text!==undefined)x.textContent=text;return x}, money=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});let user,profile;
 let sessionReloading = false;
-const defs={galpoes:['Galpões','nome','comprimento:n','largura:n','capacidade:n'],lotes:['Lotes','galpao_id:n','identificacao','raca','quantidade_inicial:n','data_aquisicao:d','data_nascimento:d','custo_por_ave:n','linha'],producao:['Produção','lote_id:n','data:d','ovos_coletados:n','ovos_descartados:n','ovos_premium:n','racao_consumida_kg:n','observacoes'],mortalidade:['Mortalidade','lote_id:n','data:d','quantidade:n','motivo'],clientes:['Clientes','nome','documento','telefone','email','endereco','cidade','categoria'],produtos:['Produtos','nome','linha','ovos_por_embalagem:n','preco:n','preco_minimo:n'],vendas:['Vendas','cliente_id:n','produto_id:n','quantidade:n','preco_unitario:n','data_entrega:d','desconto_motivo'],estoque:['Estoque','produto_id:n','tipo','quantidade:n','observacoes'],racao:['Ração pronta','tipo_racao','movimentacao','quantidade_kg:n','custo_kg:n','galpao_id:n'],comissoes:['Comissões','venda_id:n','vendedor_id','percentual:n','valor:n'],despesas:['Despesas','categoria','descricao','valor:n','vencimento:d'],recebimentos:['Recebimentos','venda_id:n','valor:n','forma_pagamento','confirmado'],funcionarios:['Funcionários','nome','cargo','salario:n','encargos:n'],investimentos:['Investimentos','descricao','categoria','valor:n'],perfis:['Equipe e comissões','nome','perfil','comissao_percentual:n'],auditoria:['Auditoria']};
+const defs={galpoes:['Galpões','nome','comprimento:n','largura:n','capacidade:n'],lotes:['Lotes','galpao_id:n','identificacao','raca','quantidade_inicial:n','data_aquisicao:d','data_nascimento:d','custo_por_ave:n','linha'],producao:['Produção','lote_id:n','data:d','ovos_coletados:n','ovos_descartados:n','ovos_premium:n','racao_consumida_kg:n','observacoes'],mortalidade:['Mortalidade','lote_id:n','data:d','quantidade:n','motivo'],clientes:['Clientes','nome','documento','telefone','email','endereco','cidade','categoria'],produtos:['Produtos','nome','linha','ovos_por_embalagem:n','preco:n','preco_minimo:n'],vendas:['Vendas','cliente_id:n','produto_id:n','quantidade:n','preco_unitario:n','data_entrega:d','desconto_motivo'],estoque:['Estoque','produto_id:n','tipo','quantidade:n','observacoes'],racao:['Ração pronta','tipo_racao','movimentacao','quantidade_kg:n','custo_kg:n','galpao_id:n'],comissoes:['Comissões','venda_id:n','vendedor_id','percentual:n','valor:n'],despesas:['Despesas','categoria','descricao','valor:n','vencimento:d'],recebimentos:['Recebimentos','venda_id:n','valor:n','forma_pagamento','confirmado'],funcionarios:['Funcionários','nome','cargo','setor','tipo_vinculo','data_admissao:d','telefone','email','salario:n','encargos:n','beneficios:n','observacoes'],investimentos:['Investimentos','descricao','categoria','valor:n'],perfis:['Equipe e comissões','nome','perfil','comissao_percentual:n'],auditoria:['Auditoria']};
 const access={comercial:['clientes','produtos','vendas','estoque','comissoes'],producao:['galpoes','lotes','producao','mortalidade','produtos','estoque'],logistica:['produtos','estoque'],financeiro:[],gerente:['vendas']};const writable={comercial:['clientes','vendas'],producao:['producao','mortalidade']};
 async function start() {
   const { data } = await db.auth.getUser();
@@ -34,12 +34,13 @@ async function start() {
   $('who').textContent = profile.nome + ' | ' + profile.perfil;
   const admin = profile.perfil === 'administrador';
   const modules = admin
-    ? ['painel', 'dre', 'relatorios', 'configuracoes', 'simulador', ...Object.keys(defs).flatMap(key => key === 'racao' ? [key, 'fabrica_racao'] : [key])]
+    ? ['painel', 'dre', 'relatorios', 'configuracoes', 'simulador', ...Object.keys(defs).flatMap(key => key === 'racao' ? [key, 'fabrica_racao'] : key === 'despesas' ? [key,'pagamentos'] : [key])]
     : access[profile.perfil] || [];
   const moduleLabels = {
     painel: 'Visão geral',
     dre: 'DRE',
     relatorios: 'Relatórios',
+    pagamentos: 'Pagamentos',
     configuracoes: 'Configurações administrativas',
     simulador: 'Simulador financeiro',
     fabrica_racao: 'Fábrica de ração'
@@ -128,6 +129,11 @@ const personFields = new Set(['usuario_id', 'cliente_id', 'vendedor_id', 'descon
 const personRecords = new Set(['perfis', 'clientes', 'funcionarios']);
 
 function fieldLabel(key, name) {
+  if (key === 'funcionarios') {
+    const staffLabels = {tipo_vinculo:'Tipo de vínculo',data_admissao:'Admissão',email:'E-mail',
+      salario:'Salário base (R$)',encargos:'Encargos (R$)',beneficios:'Benefícios (R$)',observacoes:'Observações'};
+    if (staffLabels[name]) return staffLabels[name];
+  }
   if (name === 'produto_id' && key === 'estoque') return 'Embalagem de ovos';
   if (name === 'quantidade' && ['vendas', 'estoque'].includes(key)) return 'Quantidade de embalagens';
   if (name === 'quantidade' && key === 'mortalidade') return 'Aves perdidas';
@@ -174,10 +180,10 @@ function moduleInput(key, name, type, options) {
   } else if (choice) {
     for (const [value, label] of choice) addOption(input, value, label);
   } else {
-    input.type = type === 'n' ? 'number' : type === 'd' ? 'date' : 'text';
-    if (type === 'd') input.value = today();
+    input.type = type === 'n' ? 'number' : type === 'd' ? 'date' : key === 'funcionarios' && name === 'email' ? 'email' : 'text';
+    if (type === 'd' && key !== 'funcionarios') input.value = today();
     if (type === 'n') {
-      input.step = wholeFields.has(name) ? '1' : ['preco', 'preco_minimo', 'preco_unitario', 'valor'].includes(name) ? '0.01' : 'any';
+      input.step = wholeFields.has(name) ? '1' : ['preco', 'preco_minimo', 'preco_unitario', 'valor', 'salario', 'encargos', 'beneficios'].includes(name) ? '0.01' : 'any';
       input.min = name === 'quantidade' || name === 'ovos_por_embalagem' ? '1' : '0';
     }
     input.required = ['nome', 'identificacao', 'quantidade', 'preco', 'preco_unitario', 'ovos_por_embalagem', 'ovos_coletados', 'quantidade_inicial'].includes(name)
@@ -624,6 +630,10 @@ function rowActions(key, row, container) {
   if (key === 'clientes' && 'tipo_pessoa' in row) add('Ver cadastro', () => viewClientDetails(row));
   if (!admin) return;
   if (testDataModules.has(key)) add('Dados de teste', () => testDataDialog(key, row.id));
+  if (key === 'funcionarios') add('Lançar despesa', () => {
+    targetEmployeeExpense = row.id;
+    return show('despesas');
+  });
   if (['lotes','produtos'].includes(key) && 'cancelado_em' in row) {
     if (row.cancelado_em) return;
     add(key === 'lotes' ? 'Cancelar lote' : 'Cancelar produto', () => cancelCatalogRecord(key, row));
@@ -2272,7 +2282,7 @@ async function show(key, page = 0, teamResult) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.module === key));
   msg('');
   const view = $('view');
-  const headings = {painel: 'Visão geral', dre: 'DRE gerencial', relatorios: 'Relatórios', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
+  const headings = {painel: 'Visão geral', dre: 'DRE gerencial', relatorios: 'Relatórios', pagamentos: 'Pagamentos', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
   const manager = profile.perfil === 'gerente';
   view.replaceChildren(el('h2', manager && key === 'vendas' ? 'Autorizações de desconto' : defs[key]?.[0] || headings[key]));
   if (key === 'configuracoes') return settings(view);
@@ -2293,6 +2303,13 @@ async function show(key, page = 0, teamResult) {
     } catch (error) {
       if (version === loadVersion) msg(error.message);
     }
+    return;
+  }
+  if (key === 'pagamentos' && admin) return paymentsView(view,version);
+  if (key === 'despesas' && admin) {
+    const costs = companyCostsPanel(true);
+    view.append(costs.section);
+    await costs.load();
     return;
   }
   if (key === 'investimentos' && admin) {
@@ -2560,7 +2577,7 @@ function costTypeSelect(form,value) {
   return field;
 }
 
-function costRegistration(onSave) {
+function costRegistration(onSave, advanced = false) {
   const details = el('details');
   details.className = 'investment-box';
   const form = el('form');
@@ -2574,6 +2591,11 @@ function costRegistration(onSave) {
   for (const item of costCategories) addOption(options,item,item);
   costTypeSelect(form);
   investmentField(form,'Fornecedor','fornecedor','text').maxLength = 120;
+  if (advanced) {
+    investmentField(form,'Nota, recibo ou referência','referencia_documento','text').maxLength = 120;
+    const employee = investmentField(form,'Funcionário vinculado (opcional)','funcionario_id','select');
+    addOption(employee,'','Sem vínculo');
+  }
   const amount = investmentField(form,'Valor (R$)','valor','number','',true);
   amount.min = '0.01';
   amount.max = '999999999999.99';
@@ -2593,6 +2615,10 @@ function costRegistration(onSave) {
     const data = Object.fromEntries(new FormData(form));
     for (const key of ['descricao','categoria','fornecedor','observacao']) data[key] = data[key].trim() || null;
     data.vencimento ||= null;
+    if (advanced) {
+      data.funcionario_id ||= null;
+      data.referencia_documento = data.referencia_documento.trim() || null;
+    }
     data.data = data.data_competencia;
     if (!data.categoria || !data.descricao) {
       status.textContent = 'Informe a descrição e a categoria.';
@@ -2669,10 +2695,13 @@ function costActionDialog(item, payment, refresh) {
   };
 }
 
-function companyCostsPanel() {
+function companyCostsPanel(advanced = false) {
   const section = el('section');
   section.id = 'custos-empresa';
   section.className = 'company-costs';
+  const initialEmployee = advanced ? targetEmployeeExpense : null;
+  if (advanced) targetEmployeeExpense = null;
+  let employeeOptionsLoaded = false;
   const monthForm = el('form');
   monthForm.className = 'company-month';
   const month = investmentField(monthForm,'Competência dos custos','mes','month',financeMonth,true);
@@ -2692,6 +2721,22 @@ function companyCostsPanel() {
         ? 'Aplique a atualização de custos da empresa no Supabase.' : response.error?.message || 'Não foi possível carregar os custos.';
       return;
     }
+    if (advanced && !employeeOptionsLoaded) {
+      employeeOptionsLoaded = true;
+      const select = registration.querySelector('[name=funcionario_id]');
+      const {data:employees,error} = await db.from('funcionarios').select('id,nome,ativo').order('nome');
+      if (!section.isConnected || id !== sequence) {
+        employeeOptionsLoaded = false;
+        return;
+      }
+      if (error) {
+        employeeOptionsLoaded = false;
+        result.append(el('p','Não foi possível carregar os funcionários para vincular à despesa.'));
+      } else {
+        for (const employee of employees) addOption(select,employee.id,employee.nome+(employee.ativo ? '' : ' (inativo)'));
+        if (initialEmployee) select.value = String(initialEmployee);
+      }
+    }
     if (feedback) result.append(el('p',feedback));
     const {registros,sem_classificacao} = response.data;
     if (!registros.length && page>0) {
@@ -2704,13 +2749,30 @@ function companyCostsPanel() {
       result.append(el('p','Nenhum custo registrado nesta competência.'));
       return;
     }
-    const table = investmentTable(['Custo','Classificação','Competência','Vencimento','Valor','Pago','Ações']);
+    const table = investmentTable(['Custo','Classificação','Competência','Vencimento','Valor','Pago',
+      ...(advanced ? ['Saldo','Situação'] : []),'Ações']);
     for (const item of registros.slice(0,20)) {
       const row = el('tr');
       row.append(...[item.descricao+' · '+item.categoria,costTypes[item.natureza_financeira] || 'Sem classificação',
         investmentDate(item.competencia),investmentDate(item.vencimento),money(item.valor),money(item.valor_pago)]
         .map(text=>el('td',text)));
       const actions = el('td');
+      if (advanced) {
+        const balance = Math.max(0,Number(item.valor)-Number(item.valor_pago));
+        const situation = item.natureza_financeira==='depreciacao' ? 'Sem pagamento'
+          : balance===0 ? 'Pago' : item.vencimento && item.vencimento<today() ? 'Vencido'
+          : Number(item.valor_pago)>0 ? 'Parcial' : 'A pagar';
+        row.append(el('td',item.natureza_financeira==='depreciacao' ? '—' : money(balance)),el('td',situation));
+        const details = el('button','Ver detalhes');
+        details.onclick = () => expensePaymentHistory(item);
+        actions.append(details);
+        const cancel = el('button','Cancelar lançamento');
+        cancel.onclick = () => launchReversal('despesas',item);
+        actions.append(cancel);
+        const test = el('button','Dados de teste');
+        test.onclick = () => testDataDialog('despesas',item.id);
+        actions.append(test);
+      }
       const classify = el('button','Classificar');
       classify.onclick = () => costActionDialog(item,false,load);
       actions.append(classify);
@@ -2723,6 +2785,11 @@ function companyCostsPanel() {
       table.body.append(row);
     }
     result.append(table.wrapper);
+    if (advanced) {
+      const download = el('button','Exportar página CSV');
+      download.onclick = () => exportRows('despesas',registros.slice(0,20),new Map());
+      result.append(download);
+    }
     if (page>0 || registros.length>20) {
       const previous = el('button','Anterior');
       previous.disabled = page===0;
@@ -2738,12 +2805,202 @@ function companyCostsPanel() {
     page = 0;
     load();
   };
-  section.append(el('h3','Custos reais da empresa'),costRegistration(async savedMonth=>{
+  const registration = costRegistration(async savedMonth=>{
     month.value = savedMonth;
     page = 0;
     await load('Custo registrado.');
-  }),monthForm,result,newInvestmentForm('configuracoes'));
+  },advanced);
+  if (initialEmployee) registration.open = true;
+  section.append(el('h3',advanced ? 'Lançamentos de despesas' : 'Custos reais da empresa'),registration,monthForm,result);
+  if (advanced) section.append(reversalHistory('despesas'));
+  else section.append(newInvestmentForm('configuracoes'));
   return {section,load};
+}
+
+const paymentSources = {despesas:'Despesas gerais',funcionarios:'Funcionários',investimentos:'Investimentos',comissoes:'Comissões'};
+let targetEmployeeExpense = null;
+let paymentReportMode = 'analitico';
+let paymentReportBasis = 'pagamentos';
+
+function expensePaymentHistory(item) {
+  return db.rpc('ninho_historico_pagamentos_despesa',{p_id:item.id}).then(result=>{
+    if (!['despesas','configuracoes'].includes(selectedModule)) return;
+    if (result.error) return msg(result.error.message);
+    const dialog = el('dialog');
+    dialog.append(el('h2','Detalhes da despesa'),el('p',item.descricao));
+    const details = [
+      ['Favorecido',item.funcionario || item.fornecedor],['Documento',item.referencia_documento],
+      ['Observação',item.observacao],['Competência',investmentDate(item.competencia)],
+      ['Valor da despesa',money(item.valor)],['Valor pago',money(item.valor_pago)],
+      ['Saldo a pagar',money(Math.max(0,Number(item.valor)-Number(item.valor_pago)))]
+    ];
+    const list = el('dl');
+    for (const [label,value] of details) {
+      if (value) list.append(el('dt',label),el('dd',value));
+    }
+    dialog.append(list,el('h3','Pagamentos registrados'));
+    if (result.data.length) {
+      const table = investmentTable(['Data','Valor','Forma de pagamento']);
+      for (const entry of result.data) {
+        const row = el('tr');
+        row.append(el('td',investmentDate(entry.data_pagamento)),el('td',money(entry.valor)),
+          el('td',entry.forma_pagamento || '—'));
+        table.body.append(row);
+      }
+      dialog.append(table.wrapper);
+    } else {
+      dialog.append(el('p','Nenhum pagamento com data registrada.'));
+    }
+    const close = el('button','Fechar');
+    close.onclick = () => dialog.close();
+    dialog.append(close);
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
+function paymentSections(data, mode, basis = 'pagamentos') {
+  if (basis==='despesas') {
+    if (mode==='consolidado') return [{
+      title:'Despesas por origem e categoria',columns:['Origem','Categoria','Lançamentos','Total (R$)','Pago (R$)','A pagar (R$)'],
+      moneyColumns:[3,4,5],values:data.categorias.map(item=>[
+        paymentSources[item.origem],item.categoria,item.quantidade,item.total,item.pago,item.saldo
+      ])
+    }];
+    return [{
+      title:'Despesas do período',columns:['Competência','Vencimento','Origem','Categoria','Descrição','Favorecido',
+        'Documento','Situação','Valor (R$)','Pago (R$)','A pagar (R$)'],
+      moneyColumns:[8,9,10],values:data.registros.map(item=>[
+        investmentDate(item.competencia),investmentDate(item.vencimento),paymentSources[item.pessoal ? 'funcionarios' : 'despesas'],
+        item.categoria,item.descricao,item.favorecido,item.referencia_documento,item.situacao,item.valor,item.pago,item.saldo
+      ])
+    }];
+  }
+  if (mode==='consolidado') return [
+    {title:'Totais por origem e categoria',columns:['Origem','Categoria','Pagamentos','Total (R$)'],moneyColumns:[3],
+      values:data.categorias.map(item=>[paymentSources[item.origem],item.categoria,item.quantidade,item.total])}
+  ];
+  return [
+    {title:'Pagamentos do período',columns:['Pagamento','Competência','Origem','Categoria','Descrição','Favorecido','Documento','Forma','Valor (R$)'],
+      moneyColumns:[8], values:data.registros.map(item=>[
+        investmentDate(item.data_pagamento),investmentDate(item.competencia),paymentSources[item.pessoal ? 'funcionarios' : item.origem],
+        item.categoria,item.descricao,item.favorecido,item.referencia_documento,item.forma_pagamento,item.valor
+      ])}
+  ];
+}
+
+async function paymentsView(view, version) {
+  const filter = el('form');
+  filter.className = 'company-month';
+  const basis = investmentField(filter,'Dados do relatório','base','select');
+  addOption(basis,'pagamentos','Pagamentos realizados');
+  addOption(basis,'despesas','Despesas por competência');
+  basis.value = paymentReportBasis;
+  const month = investmentField(filter,'Mês de referência','mes','month',financeMonth,true);
+  month.max = today().slice(0,7);
+  const origin = investmentField(filter,'Origem','origem','select');
+  addOption(origin,'','Todas');
+  for (const [key,label] of Object.entries(paymentSources)) addOption(origin,key,label);
+  const syncOrigin = () => {
+    for (const option of origin.options) {
+      option.disabled = basis.value==='despesas' && ['investimentos','comissoes'].includes(option.value);
+    }
+    if (origin.selectedOptions[0]?.disabled) origin.value = '';
+  };
+  basis.onchange = syncOrigin;
+  syncOrigin();
+  const mode = investmentField(filter,'Visualização','modo','select');
+  addOption(mode,'analitico','Relatório analítico');
+  addOption(mode,'consolidado','Relatório consolidado');
+  mode.value = paymentReportMode;
+  filter.append(el('button','Consultar pagamentos'));
+  const area = el('section');
+  area.setAttribute('aria-live','polite');
+  view.append(filter,area);
+  let page = 0;
+  let sequence = 0;
+  let selected = {month:month.value, origin:origin.value, mode:mode.value, basis:basis.value};
+  const load = async () => {
+    const token = ++sequence;
+    const current = selected;
+    const request = {p_mes:current.month+'-01',p_origem:current.origin,p_pagina:page};
+    area.textContent = 'Carregando pagamentos…';
+    const isExpenses = current.basis==='despesas';
+    const procedure = isExpenses ? 'ninho_relatorio_despesas' : 'ninho_relatorio_pagamentos';
+    const response = await db.rpc(procedure,request);
+    if (version!==loadVersion || token!==sequence) return;
+    area.replaceChildren();
+    if (response.error || !response.data) {
+      area.append(el('p',response.error?.code === 'PGRST202'
+        ? 'Aplique a atualização de pagamentos no Supabase.' : response.error?.message || 'Não foi possível carregar os pagamentos.'));
+      return;
+    }
+    const data = response.data;
+    const period = (isExpenses ? 'Despesas de ' : 'Pagamentos de ')+investmentDate(data.mes)+' a '+investmentDate(data.ate);
+    area.append(el('h3',current.mode==='analitico' ? 'Relatório analítico' : 'Relatório consolidado'),
+      el('p',period),financialCards([
+        [isExpenses ? 'Total das despesas' : 'Total pago',money(data.total)],
+        ...(isExpenses ? [['Pago até o fim do período',money(data.pago)],['Saldo a pagar',money(data.saldo)]] : []),
+        [isExpenses ? 'Despesas registradas' : 'Pagamentos registrados',reportNumbers.format(data.quantidade)]
+      ]));
+    const sections = paymentSections({...data,registros:data.registros.slice(0,30)},current.mode,current.basis);
+    for (const section of sections) {
+      if (current.mode==='consolidado') area.append(el('h3',section.title));
+      const table = investmentTable(section.columns);
+      for (const values of section.values) {
+        const row = el('tr');
+        values.forEach((value,index)=>row.append(el('td',value == null ? '—'
+          : section.moneyColumns.includes(index) ? money(value)
+          : typeof value === 'number' ? reportNumbers.format(value) : value)));
+        table.body.append(row);
+      }
+      area.append(section.values.length ? table.wrapper : el('p',isExpenses ? 'Nenhuma despesa no período selecionado.' : 'Nenhum pagamento no período selecionado.'));
+    }
+    if (current.mode==='analitico' && (page>0 || data.registros.length>30)) {
+      const prev = el('button','Anterior');
+      prev.disabled = page===0;
+      prev.onclick = ()=>{page--; load();};
+      const next = el('button','Próxima');
+      next.disabled = data.registros.length<=30;
+      next.onclick = ()=>{page++; load();};
+      area.append(prev,el('span','Página '+(page+1)),next);
+    }
+    const csv = el('button','Exportar relatório CSV');
+    csv.disabled = data.quantidade===0;
+    csv.onclick = async () => {
+      csv.disabled = true;
+      try {
+        const exportResponse = current.mode==='analitico'
+          ? await db.rpc(procedure,{...request,p_pagina:-1}) : response;
+        if (exportResponse.error || !exportResponse.data) throw new Error(exportResponse.error?.message || 'O relatório não está disponível.');
+        if (!csv.isConnected) return;
+        const file = new Blob(['\ufeff',reportCsv(paymentSections(exportResponse.data,current.mode,current.basis),period)],{type:'text/csv;charset=utf-8'});
+        const link = el('a');
+        link.href = URL.createObjectURL(file);
+        link.download = current.basis+'-'+current.mode+'-'+current.month+'.csv';
+        link.click();
+        URL.revokeObjectURL(link.href);
+      } catch (error) {
+        if (version===loadVersion) msg(error.message);
+      } finally {
+        csv.disabled = false;
+      }
+    };
+    const print = el('button','Imprimir / salvar PDF');
+    print.onclick = () => window.print();
+    area.append(csv,print);
+  };
+  filter.onsubmit = event => {
+    event.preventDefault();
+    selected = {month:month.value,origin:origin.value,mode:mode.value,basis:basis.value};
+    financeMonth = selected.month;
+    paymentReportMode = selected.mode;
+    paymentReportBasis = selected.basis;
+    page = 0;
+    load();
+  };
+  await load();
 }
 
 const reportTypes = {
@@ -2820,7 +3077,17 @@ async function companyReports(view,version) {
   const output = el('section');
   output.setAttribute('aria-live','polite');
   form.append(el('button','Gerar relatório'));
-  view.append(form,output);
+  const paymentReports = el('div');
+  for (const [key,label] of [['analitico','Pagamentos analíticos'],['consolidado','Pagamentos consolidados']]) {
+    const button = el('button',label);
+    button.onclick = () => {
+      paymentReportMode = key;
+      paymentReportBasis = 'pagamentos';
+      show('pagamentos');
+    };
+    paymentReports.append(button);
+  }
+  view.append(paymentReports,form,output);
   let sequence = 0;
   const current = token => version === loadVersion && token === sequence;
   const load = async () => {

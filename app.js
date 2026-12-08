@@ -122,6 +122,7 @@ const personFields = new Set(['usuario_id', 'cliente_id', 'vendedor_id', 'descon
 const personRecords = new Set(['perfis', 'clientes', 'funcionarios']);
 
 function fieldLabel(key, name) {
+  if (name === 'produto_id' && key === 'estoque') return 'Embalagem de ovos';
   if (name === 'quantidade' && ['vendas', 'estoque'].includes(key)) return 'Quantidade de embalagens';
   if (name === 'quantidade' && key === 'mortalidade') return 'Aves perdidas';
   return labels[name] || name.replaceAll('_', ' ');
@@ -158,7 +159,10 @@ function moduleInput(key, name, type, options) {
     addOption(input, '', 'Selecione');
     for (const item of options) {
       const label = item[relatedFields[name][1]];
-      addOption(input, item.id, String(label ?? item.id));
+      const display = key === 'estoque' && name === 'produto_id'
+        ? `${label} · ${item.ovos_por_embalagem} ovos/unidade`
+        : String(label ?? item.id);
+      addOption(input, item.id, display);
     }
     input.required = true;
   } else if (choice) {
@@ -236,6 +240,27 @@ function registerForm(key, options) {
     form.elements.linha.onchange = suggestPrice;
     form.elements.ovos_por_embalagem.oninput = suggestPrice;
   }
+  if (key === 'estoque') {
+    const hint = el('p');
+    hint.className = 'note price-note';
+    hint.setAttribute('role', 'status');
+    const updateStockHint = () => {
+      const pack = options.produto_id.find(row => String(row.id) === form.elements.produto_id.value);
+      const units = form.elements.quantidade.valueAsNumber;
+      if (!pack) {
+        hint.textContent = 'Selecione a embalagem para calcular o total de ovos.';
+      } else if (!Number.isInteger(units) || units < 1) {
+        hint.textContent = `${lineLabel(pack.linha)} · ${pack.ovos_por_embalagem} ovos por embalagem`;
+      } else {
+        const eggs = units * pack.ovos_por_embalagem;
+        hint.textContent = `${lineLabel(pack.linha)} · ${units.toLocaleString('pt-BR')} × ${pack.ovos_por_embalagem} = ${eggs.toLocaleString('pt-BR')} ovos`;
+      }
+    };
+    form.elements.produto_id.addEventListener('change', updateStockHint);
+    form.elements.quantidade.addEventListener('input', updateStockHint);
+    form.append(hint);
+    updateStockHint();
+  }
   if (key === 'vendas') {
     const hint = el('p');
     hint.className = 'note price-note';
@@ -298,6 +323,188 @@ async function completeAction(key, action, feedback) {
   }
 }
 
+const reversibleModules = new Set([
+  'vendas', 'recebimentos', 'comissoes', 'estoque', 'producao',
+  'mortalidade', 'racao', 'despesas', 'investimentos'
+]);
+
+const testDataModules = new Set([
+  ...reversibleModules, 'clientes', 'produtos', 'galpoes', 'lotes', 'funcionarios'
+]);
+
+async function testDataDialog(key, id) {
+  const lookup = await db.rpc('ninho_previa_teste', { p_modulo: key, p_id: id });
+  if (selectedModule !== key) return;
+  if (lookup.error) {
+    msg(lookup.error.code === 'PGRST202' ? 'Instale a atualização de dados de teste no Supabase.' : lookup.error.message);
+    return;
+  }
+  const { marcado, versao, efeitos } = lookup.data;
+  const code = (marcado ? 'APAGAR ' : 'TESTE ') + id;
+  const dialog = el('dialog');
+  const form = el('form');
+  const label = el('label', 'Digite ' + code + ' para confirmar');
+  const input = el('input');
+  input.required = true;
+  input.autocomplete = 'off';
+  label.append(input);
+  const confirmation = el('label');
+  confirmation.className = 'reversal-confirmation';
+  const check = el('input');
+  check.type = 'checkbox';
+  check.required = true;
+  confirmation.append(check, 'Confirmei que este registro e os vínculos que serão apagados são inteiramente fictícios.');
+  const close = el('button', 'Voltar');
+  close.type = 'button';
+  close.onclick = () => dialog.close();
+  const submit = el('button', marcado ? 'Apagar definitivamente' : 'Marcar como teste');
+  const error = el('p');
+  error.className = 'editmsg';
+  error.setAttribute('role', 'alert');
+  form.append(confirmation, label, error, close, submit);
+  dialog.append(el('h2', (marcado ? 'Apagar teste nº ' : 'Marcar como teste nº ') + id),
+    el('p', marcado ? 'A exclusão é permanente. O registro e seus eventos individuais serão removidos do ERP.'
+      : 'Use esta opção somente para registros fictícios. Para um lançamento real, use Cancelar lançamento.'));
+  if (efeitos) {
+    const impact = el('ul');
+    const count = n => Number(n).toLocaleString('pt-BR');
+    if (efeitos.caipira) impact.append(el('li', 'Estoque Caipira · ajuste de ' + count(efeitos.caipira) + ' ovos'));
+    if (efeitos.cage_free) impact.append(el('li', 'Estoque Reserva Cage Free · ajuste de ' + count(efeitos.cage_free) + ' ovos'));
+    if (efeitos.aves) impact.append(el('li', 'Plantel · ajuste de ' + count(efeitos.aves) + ' aves'));
+    if (efeitos.recebimentos) impact.append(el('li', count(efeitos.recebimentos) + ' recebimentos vinculados'));
+    if (efeitos.comissao) impact.append(el('li', 'Comissão de ' + money(efeitos.comissao)));
+    if (efeitos.recebido) impact.append(el('li', 'Recebimentos confirmados de ' + money(efeitos.recebido)));
+    if (efeitos.pago) impact.append(el('li', 'Pagamentos registrados de ' + money(efeitos.pago)));
+    if (impact.childElementCount) dialog.append(impact);
+  }
+  dialog.append(form);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    if (input.value.trim() !== code || !check.checked) {
+      error.textContent = 'Confira o código e marque a confirmação.';
+      return;
+    }
+    submit.disabled = close.disabled = true;
+    try {
+      const {error: failure} = await db.rpc(marcado ? 'ninho_apagar_teste' : 'ninho_marcar_teste', {
+        p_modulo: key, p_id: id, p_versao: versao, p_confirmacao: code
+      });
+      if (failure) throw new Error(failure.message);
+      dialog.close();
+      if (selectedModule !== key) return;
+      if (marcado) {
+        await show(key);
+        if (selectedModule === key) msg('Dados fictícios apagados.');
+      } else {
+        await testDataDialog(key, id);
+      }
+    } catch (failure) {
+      error.textContent = failure.message;
+      submit.disabled = close.disabled = false;
+    }
+  };
+}
+
+async function launchReversal(key, row) {
+  const lookup = await db.rpc('ninho_previa_estorno', { p_modulo: key, p_id: row.id });
+  if (selectedModule !== key) return;
+  if (lookup.error) {
+    msg(lookup.error.code === 'PGRST202' ? 'Instale a atualização de estornos no Supabase.' : lookup.error.message);
+    return;
+  }
+  const preview = lookup.data;
+  const dialog = el('dialog');
+  const form = el('form');
+  const effects = el('ul');
+  const count = value => Number(value).toLocaleString('pt-BR');
+  for (const [label, value] of [['Caipira', preview.caipira], ['Reserva Cage Free', preview.cage_free]]) {
+    if (Number(value)) effects.append(el('li', label + ' · ' + (value > 0 ? '+' : '') + count(value) + ' ovos no sistema'));
+  }
+  if (preview.aves > 0) effects.append(el('li', '+' + count(preview.aves) + ' aves no plantel registrado'));
+  if (preview.recebimentos > 0) effects.append(el('li', count(preview.recebimentos) + ' recebimento(s) vinculado(s) serão cancelados'));
+  if (preview.recebido > 0) effects.append(el('li', money(preview.recebido) + ' em recebimentos confirmados a estornar'));
+  if (preview.pago > 0) effects.append(el('li', money(preview.pago) + ' em pagamentos registrados a estornar'));
+  if (preview.comissao > 0 && key !== 'recebimentos') effects.append(el('li', 'Comissão vinculada de ' + money(preview.comissao) + ' será cancelada'));
+  if (key === 'recebimentos' && preview.pago > 0) effects.append(el('li', 'Os pagamentos da comissão vinculada serão estornados, e a comissão será recalculada com as parcelas restantes.'));
+  const reasonLabel = el('label', 'Motivo do cancelamento');
+  const reason = el('input');
+  reason.required = true;
+  reason.maxLength = 500;
+  reasonLabel.append(reason);
+  const confirmation = el('label');
+  const checked = el('input');
+  checked.type = 'checkbox';
+  checked.required = true;
+  confirmation.className = 'reversal-confirmation';
+  confirmation.append(checked, 'Conferi os efeitos. Quando aplicável, confirmei o saldo físico e os acertos de valores reais fora do ERP.');
+  const close = el('button', 'Voltar');
+  close.type = 'button';
+  close.onclick = () => dialog.close();
+  const submit = el('button', 'Confirmar estorno');
+  const error = el('p');
+  error.className = 'editmsg';
+  error.setAttribute('role', 'alert');
+  form.append(reasonLabel, confirmation, error, close, submit);
+  dialog.append(el('h2', 'Cancelar lançamento nº ' + row.id), effects,
+    el('p', 'O registro será preservado no histórico de cancelamentos.'), form);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = close.disabled = true;
+    error.textContent = '';
+    try {
+      const result = await db.rpc('ninho_estornar_lancamento', {
+        p_modulo: key, p_id: row.id, p_motivo: reason.value.trim(),
+        p_versao: preview.versao, p_conferido: checked.checked
+      });
+      if (result.error) throw new Error(result.error.message);
+      dialog.close();
+      if (selectedModule === key) {
+        await show(key);
+        if (selectedModule === key) msg('Lançamento cancelado. Estorno registrado no histórico.');
+      }
+    } catch (failure) {
+      error.textContent = failure.message;
+      submit.disabled = close.disabled = false;
+    }
+  };
+}
+
+function reversalHistory(key) {
+  const panel = el('details');
+  const list = el('div');
+  panel.append(el('summary', 'Últimos cancelamentos'), list);
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open) return;
+    list.textContent = 'Carregando…';
+    const {data, error} = await db.from('ninho_estornos')
+      .select('registro_id,motivo,registrado_em')
+      .eq('modulo', key).order('registrado_em', {ascending: false}).limit(15);
+    if (error) {
+      list.textContent = 'Histórico de estornos indisponível.';
+    } else if (!data.length) {
+      list.textContent = 'Nenhum lançamento cancelado por este procedimento.';
+    } else {
+      list.replaceChildren(...data.map(row => {
+        const item = el('p', 'Nº ' + row.registro_id + ' · Cancelado · '
+          + new Date(row.registrado_em).toLocaleString('pt-BR') + ' · ' + row.motivo);
+        const button = el('button', 'Dados de teste');
+        button.onclick = () => testDataDialog(key, row.registro_id);
+        item.append(button);
+        return item;
+      }));
+    }
+  });
+  return panel;
+}
+
 function rowActions(key, row, container) {
   const admin = profile.perfil === 'administrador';
   const manager = profile.perfil === 'gerente';
@@ -345,6 +552,7 @@ function rowActions(key, row, container) {
     }
   }
   if (!admin) return;
+  if (testDataModules.has(key)) add('Dados de teste', () => testDataDialog(key, row.id));
   if (key === 'vendas' && row.status === 'aprovado') {
     add('Registrar entrega', async () => {
       if (confirm('Confirmar a entrega desta venda?')) {
@@ -352,16 +560,8 @@ function rowActions(key, row, container) {
       }
     });
   }
-  if (key === 'vendas' && ['pendente', 'aprovado'].includes(row.status)) {
-    add('Cancelar venda', async () => {
-      const reason = window.prompt('Motivo do cancelamento');
-      if (reason === null) return;
-      const returned = row.status === 'aprovado' && confirm('Confirma que os ovos já retornaram fisicamente ao estoque?');
-      if (row.status === 'aprovado' && !returned) return;
-      await completeAction(key, () => db.rpc('ninho_cancelar_venda', {
-        p_venda_id: row.id, p_motivo: reason, p_devolvido: returned
-      }), 'Venda cancelada.');
-    });
+  if (reversibleModules.has(key) && !['cancelado', 'cancelada'].includes(row.status)) {
+    add(key === 'vendas' ? 'Cancelar venda' : 'Cancelar lançamento', () => launchReversal(key, row));
   }
   if (key === 'mortalidade' && (!row.aprovado || !row.motivo?.trim())) {
     add(row.motivo?.trim() ? 'Editar motivo' : 'Informar motivo', async () => {
@@ -474,7 +674,10 @@ function commissionPayment(row) {
 }
 
 function recordColumns(key, row) {
-  return Object.keys(row).filter(column => column !== 'id' || !personRecords.has(key));
+  return Object.keys(row).filter(column =>
+    (column !== 'id' || !personRecords.has(key))
+    && !['linha_estornavel', 'ovos_estornaveis'].includes(column));
+
 }
 
 function personName(value, name) {
@@ -792,6 +995,457 @@ const editableRecords = new Set(['galpoes', 'lotes', 'clientes', 'produtos', 'fu
 let selectedModule, loadVersion = 0;
 const pageSize = 100;
 
+const investmentStatuses = {planejado: 'Planejado', parcial: 'Pago em parte', vencido: 'Vencido', quitado: 'Quitado'};
+const investmentCategories = ['Obras e galpões', 'Equipamentos', 'Aquisição de aves', 'Fábrica de ração', 'Energia e água', 'Veículos', 'Outros'];
+
+function investmentField(form, label, name, type, value = '', required = false) {
+  const wrapper = el('label', label);
+  const field = el(type === 'select' ? 'select' : 'input');
+  if (type !== 'select') field.type = type;
+  field.name = name;
+  field.value = value;
+  field.required = required;
+  wrapper.append(field);
+  form.append(wrapper);
+  return field;
+}
+
+function investmentDate(date) {
+  return date ? date.split('-').reverse().join('/') : '—';
+}
+
+function investmentTable(columns) {
+  const wrapper = el('div');
+  wrapper.className = 'scroll investment-table';
+  const table = el('table');
+  const head = el('thead');
+  const header = el('tr');
+  for (const label of columns) {
+    const heading = el('th', label);
+    heading.scope = 'col';
+    header.append(heading);
+  }
+  head.append(header);
+  const body = el('tbody');
+  table.append(head, body);
+  wrapper.append(table);
+  return {wrapper, body};
+}
+
+function newInvestmentForm() {
+  const section = el('details');
+  section.className = 'investment-box';
+  const form = el('form');
+  form.className = 'grid';
+  investmentField(form, 'Descrição', 'descricao', 'text', '', true).placeholder = 'Ex. reforma do telhado do Galpão 1';
+  const category = investmentField(form, 'Categoria', 'categoria', 'text', '', true);
+  category.setAttribute('list', 'investment-categories');
+  const suggestions = el('datalist');
+  suggestions.id = 'investment-categories';
+  for (const item of investmentCategories) addOption(suggestions, item, item);
+  const amount = investmentField(form, 'Valor previsto (R$)', 'valor', 'number', '', true);
+  amount.step = '0.01';
+  amount.min = '0.01';
+  investmentField(form, 'Data do lançamento', 'data', 'date', today(), true);
+  investmentField(form, 'Vencimento', 'vencimento', 'date');
+  const submit = el('button', 'Salvar investimento');
+  form.append(suggestions, submit);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(form));
+    if (!fields.descricao.trim() || !fields.categoria.trim()) {
+      msg('Preencha a descrição e a categoria.');
+      return;
+    }
+    submit.disabled = true;
+    await completeAction('investimentos', () => db.from('investimentos').insert({
+      descricao: fields.descricao.trim(), categoria: fields.categoria.trim(), valor: fields.valor,
+      data: fields.data, vencimento: fields.vencimento || null
+    }), 'Investimento registrado.');
+    submit.disabled = false;
+  };
+  section.append(el('summary', 'Novo investimento'), form);
+  return section;
+}
+
+function investmentPayment(item) {
+  const dialog = el('dialog');
+  const form = el('form');
+  form.className = 'grid';
+  const value = investmentField(form, 'Valor pago (R$)', 'valor', 'number', '', true);
+  value.min = '0.01';
+  value.max = String(item.saldo);
+  value.step = '0.01';
+  const date = investmentField(form, 'Data do pagamento', 'data', 'date', today(), true);
+  date.max = today();
+  const method = investmentField(form, 'Forma de pagamento', 'forma', 'select', '', true);
+  for (const choice of ['', 'Pix', 'Boleto', 'Transferência', 'Cartão', 'Dinheiro', 'Outro']) {
+    addOption(method, choice, choice || 'Selecione');
+  }
+  investmentField(form, 'Observação', 'observacao', 'text').maxLength = 300;
+  const back = el('button', 'Voltar');
+  back.type = 'button';
+  back.onclick = () => dialog.close();
+  const submit = el('button', 'Registrar pagamento');
+  const error = el('p');
+  error.setAttribute('role', 'alert');
+  error.className = 'editmsg price-note';
+  form.append(error, back, submit);
+  dialog.append(el('h2', 'Registrar pagamento'), el('p', item.descricao + ' · Saldo ' + money(item.saldo)), form);
+  dialog.addEventListener('close', () => dialog.remove(), {once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+
+  let operation = null;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const fields = Object.fromEntries(new FormData(form));
+    operation ??= {p_id:item.id,p_valor:fields.valor,p_data:fields.data,p_forma:fields.forma,
+      p_observacao:fields.observacao || null,p_operacao:crypto.randomUUID()};
+    submit.disabled = back.disabled = true;
+    error.textContent = '';
+    try {
+      const result = await db.rpc('ninho_registrar_pagamento_investimento', operation);
+      if (result.error) throw Object.assign(new Error(result.error.message), {code:result.error.code});
+      dialog.close();
+      if (selectedModule === 'investimentos') {
+        await show('investimentos');
+        if (selectedModule === 'investimentos') msg('Pagamento registrado.');
+      }
+    } catch (failure) {
+      if (failure.code && !/^PGRST00/.test(failure.code)) {
+        operation = null;
+        error.textContent = failure.message;
+      } else {
+        error.textContent = 'Não foi possível confirmar o resultado. Clique em Registrar pagamento para conferir a mesma operação.';
+        for (const input of form.querySelectorAll('input,select')) input.disabled = true;
+      }
+      submit.disabled = back.disabled = false;
+    }
+  };
+}
+
+async function investmentPayments(item) {
+  const result = await db.rpc('ninho_pagamentos_investimento', {p_id:item.id});
+  if (selectedModule !== 'investimentos') return;
+  if (result.error) return msg(result.error.message);
+  const dialog = el('dialog');
+  dialog.append(el('h2', 'Pagamentos de investimento'), el('p', item.descricao));
+  if (!result.data.length) {
+    dialog.append(el('p', item.quitacao_legada
+      ? 'Quitado em um lançamento anterior, sem parcelas discriminadas.'
+      : 'Ainda não há pagamentos registrados.'));
+  } else {
+    const {wrapper, body} = investmentTable(['Data', 'Forma de pagamento', 'Valor pago', 'Observação']);
+    for (const payment of result.data) {
+      const row = el('tr');
+      row.append(...[investmentDate(payment.data_pagamento), payment.forma_pagamento || '—',
+        money(payment.valor), payment.observacao || '—'].map(value => el('td',value)));
+      body.append(row);
+    }
+    dialog.append(wrapper);
+  }
+  const close = el('button', 'Fechar');
+  close.onclick = () => dialog.close();
+  dialog.append(close);
+  dialog.addEventListener('close', () => dialog.remove(), {once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+async function investmentsView(view, version) {
+  let page = 0;
+  let search = '';
+  let status = '';
+  const initial = await db.rpc('ninho_painel_investimentos', {p_busca:search,p_situacao:status,p_pagina:page});
+  if (version !== loadVersion) return true;
+  if (initial.error?.code === 'PGRST202') {
+    view.append(el('p', 'A atualização do painel de investimentos ainda precisa ser aplicada no Supabase.'));
+    return false;
+  }
+  if (initial.error || !initial.data) {
+    msg(initial.error?.message || 'Não foi possível carregar os investimentos.');
+    return true;
+  }
+
+  const metrics = el('div');
+  metrics.className = 'metrics investment-metrics';
+  for (const [label, field] of [['Total previsto','total'], ['Total pago','pago'], ['Saldo a pagar','aberto'], ['Saldo vencido','vencido']]) {
+    const metric = el('div', label);
+    metric.className = 'metric';
+    metric.append(el('h3', money(initial.data.resumo[field])));
+    if (field === 'vencido' && initial.data.resumo[field] > 0) metric.classList.add('negative');
+    metrics.append(metric);
+  }
+
+  const filters = el('form');
+  filters.className = 'investment-filters';
+  const searchInput = investmentField(filters,'Buscar investimento','busca','search');
+  searchInput.placeholder = 'Descrição ou categoria';
+  searchInput.maxLength = 100;
+  const statusInput = investmentField(filters,'Situação','situacao','select');
+  addOption(statusInput,'','Todas');
+  for (const [value, label] of Object.entries(investmentStatuses)) addOption(statusInput,value,label);
+  const filter = el('button', 'Filtrar');
+  filters.append(filter);
+
+  const records = el('div');
+  records.setAttribute('aria-live','polite');
+  let request = 0;
+  const load = async next => {
+    const currentRequest = ++request;
+    records.setAttribute('aria-busy','true');
+    const result = await db.rpc('ninho_painel_investimentos', {p_busca:search,p_situacao:status,p_pagina:next});
+    if (version !== loadVersion || currentRequest !== request) return;
+    records.setAttribute('aria-busy','false');
+    if (result.error || !result.data) {
+      msg(result.error?.message || 'Não foi possível atualizar a lista.');
+      return;
+    }
+    page = next;
+    render(result.data);
+  };
+  const render = data => {
+    records.replaceChildren();
+    if (!data.registros.length) {
+      records.append(el('p', search || status ? 'Nenhum investimento encontrado.' : 'Nenhum investimento registrado.'));
+      return;
+    }
+    const {wrapper, body} = investmentTable(
+      ['Investimento', 'Data', 'Vencimento', 'Valor previsto', 'Pago', 'Saldo', 'Situação', 'Ações']);
+    for (const item of data.registros) {
+      const row = el('tr');
+      const description = el('td');
+      description.append(el('strong', item.descricao), el('span', item.categoria));
+      row.append(description, ...[investmentDate(item.data), investmentDate(item.vencimento),
+        money(item.valor), money(item.pago), money(item.saldo)].map(value => el('td',value)));
+      const statusCell = el('td');
+      const badge = el('span', investmentStatuses[item.situacao]);
+      badge.className = 'investment-status investment-' + item.situacao;
+      statusCell.append(badge);
+      const actions = el('td');
+      if (item.saldo > 0) {
+        const pay = el('button', 'Registrar pagamento');
+        pay.onclick = () => investmentPayment(item);
+        actions.append(pay);
+      }
+      const history = el('button','Ver pagamentos');
+      history.onclick = () => investmentPayments(item);
+      actions.append(history);
+      rowActions('investimentos', item, actions);
+      row.append(statusCell, actions);
+      body.append(row);
+    }
+    const download = el('button', 'Exportar página CSV');
+    download.onclick = () => exportRows('investimentos',data.registros.map(({quitacao_legada, ...item}) => item),new Map());
+    records.append(wrapper, download);
+    if (data.total_filtrado > 20) {
+      const previous = el('button', 'Anterior');
+      previous.disabled = page === 0;
+      previous.onclick = () => load(page - 1);
+      const next = el('button', 'Próxima');
+      next.disabled = (page + 1) * 20 >= data.total_filtrado;
+      next.onclick = () => load(page + 1);
+      records.append(previous, el('span', 'Página ' + (page + 1)), next);
+    }
+  };
+  filters.onsubmit = event => {
+    event.preventDefault();
+    search = searchInput.value.trim();
+    status = statusInput.value;
+    load(0);
+  };
+
+  view.append(metrics, newInvestmentForm(), el('h3','Investimentos registrados'), filters, records,
+    reversalHistory('investimentos'));
+  render(initial.data);
+  return true;
+}
+
+function suppliesPanel(kind) {
+  const vaccines = kind === 'vacina';
+  const title = vaccines ? 'Vacinas' : 'Rótulos';
+  const unit = vaccines ? 'doses' : 'rótulos';
+  const panel = el('details');
+  panel.className = 'investment-box';
+  const content = el('div');
+  const notice = el('p');
+  notice.setAttribute('role', 'status');
+  notice.hidden = true;
+  panel.append(el('summary', title), notice, content);
+  const tell = message => {
+    notice.textContent = message;
+    notice.hidden = !message;
+  };
+  const identify = item => vaccines ? item.nome + ' · lote ' + item.lote : lineLabel(item.linha) + ' · ' + item.nome;
+
+  const load = async (selection, feedback = '') => {
+    content.textContent = 'Carregando…';
+    const result = await db.from('ninho_insumos').select('id,nome,linha,ovos_por_embalagem,lote,validade,saldo')
+      .eq('tipo',kind).order(vaccines ? 'validade' : 'linha').order(vaccines ? 'nome' : 'ovos_por_embalagem').order('id');
+    if (!panel.isConnected) return;
+    content.replaceChildren();
+    if (result.error) {
+      tell(result.error.code === 'PGRST205'
+        ? 'A atualização de rótulos e vacinas ainda precisa ser aplicada no Supabase.' : result.error.message);
+      return;
+    }
+    tell(feedback);
+    const items = result.data;
+    if (vaccines) {
+      const registration = el('details');
+      const form = el('form');
+      form.className = 'grid';
+      investmentField(form,'Nome da vacina','nome','text','',true).maxLength = 120;
+      investmentField(form,'Lote','lote','text','',true).maxLength = 80;
+      investmentField(form,'Validade','validade','date','',true);
+      const save = el('button','Cadastrar lote');
+      form.append(save);
+      form.onsubmit = async event => {
+        event.preventDefault();
+        if (save.disabled) return;
+        const data = Object.fromEntries(new FormData(form));
+        save.disabled = true;
+        try {
+          const response = await db.rpc('ninho_cadastrar_vacina', {
+            p_nome:data.nome, p_lote:data.lote, p_validade:data.validade
+          });
+          if (response.error) throw new Error(response.error.message);
+          await load(response.data,'Lote disponível. Registre a entrada para lançar as doses.');
+        } catch (error) {
+          tell(error.message);
+        } finally {
+          save.disabled = false;
+        }
+      };
+      registration.append(el('summary','Novo lote de vacina'),form);
+      content.append(registration);
+    }
+
+    if (!items.length) {
+      content.append(el('p','Nenhum lote cadastrado.'));
+      return;
+    }
+    const columns = vaccines ? ['Vacina e lote','Validade','Saldo em doses'] : ['Linha','Embalagem','Saldo em rótulos'];
+    const balances = investmentTable(columns);
+    for (const item of items) {
+      const row = el('tr');
+      const expiry = el('td', investmentDate(item.validade));
+      if (vaccines && item.validade < today()) {
+        const badge = el('span','Vencida');
+        badge.className = 'investment-status investment-vencido';
+        expiry.append(' ',badge);
+      }
+      row.append(...(vaccines ? [el('td',identify(item)), expiry] : [el('td',lineLabel(item.linha)), el('td',item.nome)]),
+        el('td',Number(item.saldo).toLocaleString('pt-BR')));
+      balances.body.append(row);
+    }
+    content.append(balances.wrapper);
+
+    const form = el('form');
+    form.className = 'grid';
+    const itemField = investmentField(form,vaccines ? 'Vacina e lote' : 'Rótulo','insumo','select','',true);
+    addOption(itemField,'','Selecione');
+    for (const item of items) addOption(itemField,item.id,identify(item));
+    itemField.value = String(selection ?? items[0].id);
+    const type = investmentField(form,'Movimentação','tipo','select', '', true);
+    const types = {entrada:'Entrada',saida:'Saída',perda:'Perda'};
+    for (const [key,label] of Object.entries(types)) addOption(type,key,label);
+    const amount = investmentField(form,`Quantidade (${unit})`,'quantidade','number','',true);
+    amount.min = '1';
+    amount.max = '2147483647';
+    amount.step = '1';
+    investmentField(form,'Motivo','motivo','text','',true).maxLength = 300;
+    const submit = el('button','Registrar movimentação');
+    form.append(submit);
+    const history = el('div');
+    history.setAttribute('aria-live','polite');
+    content.append(el('h3','Movimentar ' + title.toLowerCase()),form,el('h3','Últimas movimentações do item'),history);
+
+    let sequence = 0;
+    const loadHistory = async () => {
+      const id = itemField.value;
+      const request = ++sequence;
+      history.replaceChildren();
+      if (!id) return;
+      history.textContent = 'Carregando…';
+      const response = await db.from('ninho_movimentos_insumos')
+        .select('id,tipo,quantidade,motivo,criado_em,cancelado_em,cancelamento_motivo')
+        .eq('insumo_id',id).order('id',{ascending:false}).limit(20);
+      if (!history.isConnected || request !== sequence) return;
+      history.replaceChildren();
+      if (response.error) {
+        history.textContent = response.error.message;
+        return;
+      }
+      if (!response.data.length) {
+        history.textContent = 'Nenhuma movimentação.';
+        return;
+      }
+      const movements = investmentTable(['Data','Movimentação','Quantidade','Motivo','Situação','Ações']);
+      for (const entry of response.data) {
+        const row = el('tr');
+        row.append(...[
+          new Date(entry.criado_em).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}),
+          types[entry.tipo],Number(entry.quantidade).toLocaleString('pt-BR'),entry.motivo,
+          entry.cancelado_em ? 'Cancelado · ' + entry.cancelamento_motivo : 'Registrado'
+        ].map(value => el('td',value)));
+        const action = el('td');
+        if (!entry.cancelado_em) {
+          const cancel = el('button','Cancelar lançamento');
+          cancel.onclick = async () => {
+            const reason = window.prompt('Motivo do cancelamento');
+            if (reason === null) return;
+            cancel.disabled = true;
+            try {
+              const response = await db.rpc('ninho_cancelar_movimento_insumo',{p_id:entry.id,p_motivo:reason});
+              if (response.error) throw new Error(response.error.message);
+              await load(id,'Movimentação cancelada. Saldo atualizado.');
+            } catch (error) {
+              tell(error.message);
+              cancel.disabled = false;
+            }
+          };
+          action.append(cancel);
+        }
+        row.append(action);
+        movements.body.append(row);
+      }
+      history.append(movements.wrapper);
+    };
+    itemField.onchange = loadHistory;
+    let pending = null;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const data = Object.fromEntries(new FormData(form));
+      pending ??= {p_id:data.insumo,p_tipo:data.tipo,p_quantidade:Number(data.quantidade),
+        p_motivo:data.motivo,p_operacao:crypto.randomUUID()};
+      submit.disabled = true;
+      try {
+        const response = await db.rpc('ninho_movimentar_insumo',pending);
+        if (response.error) throw Object.assign(new Error(response.error.message),{code:response.error.code});
+        await load(pending.p_id,'Movimentação registrada.');
+      } catch (error) {
+        if (error.code && !/^PGRST00/.test(error.code)) {
+          pending = null;
+          tell(error.message);
+        } else {
+          tell('Não foi possível confirmar o resultado. Clique novamente para conferir a mesma operação.');
+          for (const field of form.querySelectorAll('input,select')) field.disabled = true;
+        }
+        submit.disabled = false;
+      }
+    };
+    await loadHistory();
+  };
+  panel.addEventListener('toggle', () => {
+    if (panel.open && !content.hasChildNodes()) load();
+  });
+  return panel;
+}
+
 async function show(key, page = 0, teamResult) {
   selectedModule = key;
   const version = ++loadVersion;
@@ -806,6 +1460,14 @@ async function show(key, page = 0, teamResult) {
   if (key === 'painel') return dashboard(view);
   const admin = profile.perfil === 'administrador';
   if (!admin && !(access[profile.perfil] || []).includes(key)) return;
+  if (key === 'investimentos' && admin) {
+    try {
+      if (await investmentsView(view, version)) return;
+    } catch (error) {
+      if (version === loadVersion) msg(error.message);
+      return;
+    }
+  }
   if (key === 'perfis' && admin) view.append(teamRegistration(teamResult));
   const canRegister = !['auditoria', 'perfis', 'comissoes'].includes(key) && (admin || (writable[profile.perfil] || []).includes(key));
   const placeholder = el('p', 'Carregando registros…');
@@ -855,7 +1517,11 @@ async function show(key, page = 0, teamResult) {
       }
       view.append(cards);
     }
-    if (key === 'estoque') view.append(el('p', 'Movimentações manuais em embalagens. Produção aprovada e vendas aprovadas também atualizam o saldo de ovos.'));
+    if (key === 'estoque') {
+      if (admin) view.append(suppliesPanel('rotulo'), suppliesPanel('vacina'));
+      view.append(el('h3','Movimentações de ovos'),
+        el('p', 'Movimentações manuais em embalagens. Produção aprovada e vendas aprovadas também atualizam o saldo de ovos.'));
+    }
     if (key === 'produtos') view.append(el('p', 'Preço por embalagem. Referências por ovo: Caipira R$ 1,20 (mínimo R$ 1,15) e Reserva Cage Free R$ 1,00 (mínimo R$ 0,95).'));
     if (plantelResult?.data.length) {
       view.append(el('h3', 'Plantel por lote'), tableFor('plantel', plantelResult.data, false));
@@ -863,12 +1529,13 @@ async function show(key, page = 0, teamResult) {
     if (canRegister) view.append(registerForm(key, options));
     if (rows.length) {
       view.append(tableFor(key, rows, (key === 'vendas' && (manager || profile.perfil === 'comercial')) ||
-        (admin && (editableRecords.has(key) || ['vendas', 'mortalidade', 'producao', 'recebimentos', 'comissoes'].includes(key))),
+        (admin && (editableRecords.has(key) || reversibleModules.has(key))),
         people));
       const exportButton = el('button', 'Exportar página CSV');
       exportButton.onclick = () => exportRows(key, rows, people);
       view.append(exportButton);
     } else view.append(el('p', 'Nenhum registro.'));
+    if (admin && reversibleModules.has(key)) view.append(reversalHistory(key));
     if (page > 0 || result.data.length > pageSize) {
       const previous = el('button', 'Anterior');
       const next = el('button', 'Próxima');

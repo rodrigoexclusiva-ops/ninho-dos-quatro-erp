@@ -108,7 +108,8 @@ const labels = {
   ovos_descartados: 'Ovos descartados', quantidade_atual: 'Aves atuais',
   mortalidade_aprovada: 'Perdas aprovadas', quantidade_inicial: 'Aves iniciais',
   linha_movimentada: 'Linha movimentada', ovos_movimentados: 'Ovos movimentados',
-  integrado_3_2: 'Integrado ao saldo', cancelamento_motivo: 'Motivo do cancelamento',
+  integrado_3_2: 'Integrado ao saldo', cancelado_em: 'Cancelado em', cancelado_por: 'Cancelado por',
+  cancelamento_motivo: 'Motivo do cancelamento',
   vendedor_id: 'Vendedor', usuario_id: 'Registrado por', registrado_por: 'Registrado por',
   tipo_pessoa:'Tipo de pessoa', modalidade_compra:'Modalidade de compra', whatsapp:'WhatsApp',
   administrador_id: 'Administrador', tipo_racao:'Ração comprada', quantidade_kg:'Quantidade (kg)',
@@ -508,6 +509,55 @@ function reversalHistory(key) {
   return panel;
 }
 
+function cancelCatalogRecord(key, row) {
+  const flock = key === 'lotes';
+  const label = flock ? 'lote' : 'produto';
+  const name = flock ? row.identificacao : row.nome;
+  const procedure = flock ? 'ninho_cancelar_lote' : 'ninho_cancelar_produto';
+  const explanation = flock
+    ? 'O lote ficará no histórico e sairá do plantel e das opções de novos lançamentos.'
+    : 'O produto ficará no histórico e sairá das opções de novas vendas e movimentações de estoque.';
+  const dialog = el('dialog');
+  const form = el('form');
+  const reason = investmentField(form,'Motivo do cancelamento','motivo','text','',true);
+  reason.maxLength = 300;
+  reason.placeholder = 'Ex. ' + label + ' fictício de teste';
+  const error = el('p');
+  error.className = 'editmsg';
+  error.setAttribute('role','alert');
+  const back = el('button','Voltar');
+  back.type = 'button';
+  back.onclick = () => dialog.close();
+  const submit = el('button','Confirmar cancelamento');
+  form.append(error,back,submit);
+  dialog.append(el('h2','Cancelar ' + label),el('p',name + ' · ' + label + ' nº ' + row.id),
+    el('p',explanation),form);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    if (!reason.value.trim()) {
+      error.textContent = 'Informe o motivo do cancelamento.';
+      return;
+    }
+    submit.disabled = back.disabled = true;
+    try {
+      const result = await db.rpc(procedure,{p_id:row.id,p_motivo:reason.value.trim()});
+      if (result.error) throw new Error(result.error.message);
+      dialog.close();
+      if (selectedModule === key) {
+        await show(key);
+        if (selectedModule === key) msg(flock ? 'Lote cancelado.' : 'Produto cancelado.');
+      }
+    } catch (failure) {
+      error.textContent = failure.message;
+      submit.disabled = back.disabled = false;
+    }
+  };
+}
+
 function rowActions(key, row, container) {
   const admin = profile.perfil === 'administrador';
   const manager = profile.perfil === 'gerente';
@@ -557,6 +607,10 @@ function rowActions(key, row, container) {
   if (key === 'clientes' && 'tipo_pessoa' in row) add('Ver cadastro', () => viewClientDetails(row));
   if (!admin) return;
   if (testDataModules.has(key)) add('Dados de teste', () => testDataDialog(key, row.id));
+  if (['lotes','produtos'].includes(key) && 'cancelado_em' in row) {
+    if (row.cancelado_em) return;
+    add(key === 'lotes' ? 'Cancelar lote' : 'Cancelar produto', () => cancelCatalogRecord(key, row));
+  }
   if (key === 'vendas' && row.status === 'aprovado') {
     add('Registrar entrega', async () => {
       if (confirm('Confirmar a entrega desta venda?')) {
@@ -681,7 +735,7 @@ function commissionPayment(row) {
 function recordColumns(key, row) {
   return Object.keys(row).filter(column =>
     (column !== 'id' || !personRecords.has(key))
-    && !['linha_estornavel', 'ovos_estornaveis'].includes(column));
+    && !['linha_estornavel', 'ovos_estornaveis', 'cancelado_por'].includes(column));
 
 }
 
@@ -692,6 +746,7 @@ function personName(value, name) {
 
 function visibleValue(key, row, column, people) {
   const value = row[column];
+  if (['lotes','produtos'].includes(key) && column === 'ativo' && row.cancelado_em) return 'Cancelado';
   if (key === 'clientes' && column === 'tipo_pessoa') return clientPersonTypes[value] || 'Não informado';
   if (key === 'clientes' && column === 'modalidade_compra') return clientPurchaseTypes[value] || 'Não informada';
   if (key === 'clientes' && column === 'frequencia_compra') return clientFrequencies[value] || '';

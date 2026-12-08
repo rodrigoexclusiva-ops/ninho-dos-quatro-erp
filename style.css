@@ -58,3 +58,37 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .factory-navigation { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0; }
 .factory-navigation button { margin: 0; background: #edf2eb; color: var(--green); }
 .factory-navigation button[aria-pressed=true] { background: var(--green); color: white; }
+
+.recipe-toolbar, .recipe-ingredient {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+  margin: 12px 0;
+}
+.recipe-ingredient { grid-template-columns: minmax(140px, 2fr) minmax(100px, 1fr) auto; }
+.recipe-toolbar button, .recipe-ingredient button { margin: 0; }
+.recipe-form h3 { margin-top: 16px; }
+@media(max-width:520px) {
+  .recipe-ingredient { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  .recipe-ingredient button { grid-column: 1 / -1; justify-self: start; }
+}
+
+.client-form textarea {
+  display: block;
+  width: 100%;
+  min-height: 80px;
+  margin-top: 6px;
+  padding: 12px;
+  border: 1px solid #a6b1a7;
+  border-radius: 7px;
+  color: var(--ink);
+  font: inherit;
+  resize: vertical;
+}
+.client-form label:has(textarea) { grid-column: 1 / -1; }
+.client-filters { align-items: end; }
+.client-filters button { justify-self: start; }
+dialog dl { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(0, 2fr); gap: 8px 16px; }
+dialog dt { font-weight: 650; }
+dialog dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }

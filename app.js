@@ -5,7 +5,7 @@ const openingUrl = new URL(window.location.href);
 const db = url && publishableKey ? createClient(url, publishableKey) : null;
 const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t, el=(tag,text)=>{const x=document.createElement(tag);if(text!==undefined)x.textContent=text;return x}, money=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});let user,profile;
 let sessionReloading = false;
-const defs={galpoes:['Galpões','nome','comprimento:n','largura:n','capacidade:n'],lotes:['Lotes','galpao_id:n','identificacao','raca','quantidade_inicial:n','data_aquisicao:d','data_nascimento:d','custo_por_ave:n','linha'],producao:['Produção','lote_id:n','data:d','ovos_coletados:n','ovos_descartados:n','ovos_premium:n','racao_consumida_kg:n','observacoes'],mortalidade:['Mortalidade','lote_id:n','data:d','quantidade:n','motivo'],clientes:['Clientes','nome','documento','telefone','email','endereco','cidade','categoria'],produtos:['Produtos','nome','linha','ovos_por_embalagem:n','preco:n','preco_minimo:n'],vendas:['Vendas','cliente_id:n','produto_id:n','quantidade:n','preco_unitario:n','data_entrega:d','desconto_motivo'],estoque:['Estoque','produto_id:n','tipo','quantidade:n','observacoes'],racao:['Ração','tipo_racao','movimentacao','quantidade_kg:n','custo_kg:n','galpao_id:n'],comissoes:['Comissões','venda_id:n','vendedor_id','percentual:n','valor:n'],despesas:['Despesas','categoria','descricao','valor:n','vencimento:d'],recebimentos:['Recebimentos','venda_id:n','valor:n','forma_pagamento','confirmado'],funcionarios:['Funcionários','nome','cargo','salario:n','encargos:n'],investimentos:['Investimentos','descricao','categoria','valor:n'],perfis:['Equipe e comissões','nome','perfil','comissao_percentual:n'],auditoria:['Auditoria']};
+const defs={galpoes:['Galpões','nome','comprimento:n','largura:n','capacidade:n'],lotes:['Lotes','galpao_id:n','identificacao','raca','quantidade_inicial:n','data_aquisicao:d','data_nascimento:d','custo_por_ave:n','linha'],producao:['Produção','lote_id:n','data:d','ovos_coletados:n','ovos_descartados:n','ovos_premium:n','racao_consumida_kg:n','observacoes'],mortalidade:['Mortalidade','lote_id:n','data:d','quantidade:n','motivo'],clientes:['Clientes','nome','documento','telefone','email','endereco','cidade','categoria'],produtos:['Produtos','nome','linha','ovos_por_embalagem:n','preco:n','preco_minimo:n'],vendas:['Vendas','cliente_id:n','produto_id:n','quantidade:n','preco_unitario:n','data_entrega:d','desconto_motivo'],estoque:['Estoque','produto_id:n','tipo','quantidade:n','observacoes'],racao:['Ração pronta','tipo_racao','movimentacao','quantidade_kg:n','custo_kg:n','galpao_id:n'],comissoes:['Comissões','venda_id:n','vendedor_id','percentual:n','valor:n'],despesas:['Despesas','categoria','descricao','valor:n','vencimento:d'],recebimentos:['Recebimentos','venda_id:n','valor:n','forma_pagamento','confirmado'],funcionarios:['Funcionários','nome','cargo','salario:n','encargos:n'],investimentos:['Investimentos','descricao','categoria','valor:n'],perfis:['Equipe e comissões','nome','perfil','comissao_percentual:n'],auditoria:['Auditoria']};
 const access={comercial:['clientes','produtos','vendas','estoque','comissoes'],producao:['galpoes','lotes','producao','mortalidade','produtos','estoque'],logistica:['produtos','estoque'],financeiro:[],gerente:['vendas']};const writable={comercial:['clientes','vendas'],producao:['producao','mortalidade']};
 async function start() {
   const { data } = await db.auth.getUser();
@@ -110,7 +110,9 @@ const labels = {
   linha_movimentada: 'Linha movimentada', ovos_movimentados: 'Ovos movimentados',
   integrado_3_2: 'Integrado ao saldo', cancelamento_motivo: 'Motivo do cancelamento',
   vendedor_id: 'Vendedor', usuario_id: 'Registrado por', registrado_por: 'Registrado por',
-  administrador_id: 'Administrador'
+  tipo_pessoa:'Tipo de pessoa', modalidade_compra:'Modalidade de compra', whatsapp:'WhatsApp',
+  administrador_id: 'Administrador', tipo_racao:'Ração comprada', quantidade_kg:'Quantidade (kg)',
+  custo_kg:'Custo por kg (R$)', movimentacao:'Movimentação', fornecedor:'Fornecedor'
 };
 
 const wholeFields = new Set([
@@ -552,6 +554,7 @@ function rowActions(key, row, container) {
       });
     }
   }
+  if (key === 'clientes' && 'tipo_pessoa' in row) add('Ver cadastro', () => viewClientDetails(row));
   if (!admin) return;
   if (testDataModules.has(key)) add('Dados de teste', () => testDataDialog(key, row.id));
   if (key === 'vendas' && row.status === 'aprovado') {
@@ -608,7 +611,8 @@ function rowActions(key, row, container) {
       Number(row.valor_liberado) > Number(row.valor_pago)) {
     add('Registrar pagamento', () => commissionPayment(row));
   }
-  if (editableRecords.has(key)) add('Editar', () => editRecord(key, row));
+  if (editableRecords.has(key)) add('Editar', () =>
+    key === 'clientes' && 'tipo_pessoa' in row ? editDetailedClient(row) : editRecord(key, row));
 }
 
 function commissionPayment(row) {
@@ -688,6 +692,9 @@ function personName(value, name) {
 
 function visibleValue(key, row, column, people) {
   const value = row[column];
+  if (key === 'clientes' && column === 'tipo_pessoa') return clientPersonTypes[value] || 'Não informado';
+  if (key === 'clientes' && column === 'modalidade_compra') return clientPurchaseTypes[value] || 'Não informada';
+  if (key === 'clientes' && column === 'frequencia_compra') return clientFrequencies[value] || '';
   const names = people.get(String(row.id));
   if (personFields.has(column)) {
     return personName(value, names?.registro?.[column]);
@@ -708,7 +715,9 @@ function visibleValue(key, row, column, people) {
 }
 
 function tableFor(key, rows, actions, people = new Map()) {
-  const columns = recordColumns(key, rows[0]);
+  const columns = key === 'clientes' && 'tipo_pessoa' in rows[0]
+    ? ['nome','tipo_pessoa','modalidade_compra','categoria','whatsapp','telefone','cidade','ativo']
+    : recordColumns(key, rows[0]);
   const wrap = el('div');
   wrap.className = 'scroll';
   const table = el('table');
@@ -1447,6 +1456,279 @@ function suppliesPanel(kind) {
   return panel;
 }
 
+const feedPhases = {
+  inicial_1:'Inicial 1', inicial_2:'Inicial 2', crescimento:'Crescimento',
+  desenvolvimento:'Desenvolvimento', pre_postura:'Pré-postura', postura:'Postura'
+};
+
+const recipeNumber = new Intl.NumberFormat('pt-BR',{maximumFractionDigits:3});
+
+function batchIngredients(ingredients, kg) {
+  const totalGrams = BigInt(Math.round(kg*1000));
+  const base = 100000n;
+  const portions = ingredients.map((item,index) => {
+    const raw = totalGrams * BigInt(Math.round(Number(item.percentual)*1000));
+    return {index, grams:raw/base, remainder:raw%base};
+  });
+  let leftover = totalGrams - portions.reduce((sum,item)=>sum+item.grams,0n);
+  const priority = [...portions].sort((a,b)=>Number(b.remainder-a.remainder) || a.index-b.index);
+  for (const item of priority) {
+    if (!leftover) break;
+    item.grams++;
+    leftover--;
+  }
+  return portions.map(item=>Number(item.grams)/1000);
+}
+
+function recipeCalculator(recipe) {
+  const section = el('section');
+  const inputs = el('div');
+  const batch = investmentField(inputs,'Peso do lote para calcular (kg)','peso','number',String(recipe.lote_kg),true);
+  batch.min = '0.001';
+  batch.max = '999999999.999';
+  batch.step = '0.001';
+  const table = investmentTable(['Ingrediente','% na receita','Gramas por kg','Kg no lote']);
+  const summary = el('p');
+  summary.setAttribute('role','status');
+  const calculate = () => {
+    table.body.replaceChildren();
+    const kg = batch.valueAsNumber;
+    table.wrapper.hidden = !Number.isFinite(kg) || kg<0.001 || kg>999999999.999
+      || Math.round(kg*1000)/1000!==kg;
+    if (table.wrapper.hidden) {
+      summary.textContent = 'Informe um peso positivo com até três casas decimais.';
+      return;
+    }
+    const weights = batchIngredients(recipe.ingredientes,kg);
+    recipe.ingredientes.forEach((ingredient,index)=>{
+      const row = el('tr');
+      row.append(...[ingredient.nome,recipeNumber.format(ingredient.percentual)+'%',
+        recipeNumber.format(Number(ingredient.percentual)*10),recipeNumber.format(weights[index])].map(value=>el('td',value)));
+      table.body.append(row);
+    });
+    summary.textContent = 'Total do lote · '+kilos(kg);
+  };
+  batch.addEventListener('input',calculate);
+  section.append(inputs,table.wrapper,summary);
+  calculate();
+  return section;
+}
+
+function recipeEditor(recipe, refresh) {
+  const dialog = el('dialog');
+  const form = el('form');
+  form.className = 'recipe-form';
+  const main = el('fieldset');
+  main.append(el('legend','Formulação'));
+  investmentField(main,'Nome da receita','nome','text',recipe?.nome || '',true).maxLength = 120;
+  const phase = investmentField(main,'Fase','fase','select','',true);
+  addOption(phase,'','Selecione');
+  for (const [value,label] of Object.entries(feedPhases)) addOption(phase,value,label);
+  phase.value = recipe?.fase || '';
+  const batch = investmentField(main,'Peso padrão do lote (kg)','lote_kg','number',recipe?.lote_kg || 100,true);
+  batch.min = '0.001';
+  batch.max = '999999999.999';
+  batch.step = '0.001';
+  investmentField(main,'Observações','observacao','text',recipe?.observacao || '').maxLength = 500;
+  const ingredients = el('div');
+  ingredients.className = 'recipe-ingredients';
+  const add = el('button','Adicionar ingrediente');
+  add.type = 'button';
+  const feedback = el('p');
+  feedback.setAttribute('role','status');
+  const update = () => {
+    const fields = [...ingredients.querySelectorAll('input[type=number]')];
+    const total = fields.reduce((sum,field)=>sum+Math.round((field.valueAsNumber || 0)*1000),0);
+    feedback.textContent = 'Total dos ingredientes · '+recipeNumber.format(total/1000)+'% de 100%';
+    feedback.classList.toggle('negative',total!==100000);
+    add.disabled = fields.length >= 100;
+  };
+  const appendIngredient = (item = {}) => {
+    const row = el('div');
+    row.className = 'recipe-ingredient';
+    investmentField(row,'Ingrediente','ingrediente','text',item.nome || '',true).maxLength = 120;
+    const amount = investmentField(row,'Participação (%)','percentual','number',item.percentual || '',true);
+    amount.min = '0.001';
+    amount.max = '100';
+    amount.step = '0.001';
+    amount.addEventListener('input',update);
+    const remove = el('button','Remover');
+    remove.type = 'button';
+    remove.onclick = () => {
+      row.remove();
+      if (!ingredients.childElementCount) appendIngredient();
+      update();
+    };
+    row.append(remove);
+    ingredients.append(row);
+    update();
+    return row.querySelector('input');
+  };
+  add.onclick = () => appendIngredient().focus();
+  for (const item of recipe?.ingredientes || [{},{}]) appendIngredient(item);
+
+  const back = el('button','Voltar');
+  back.type = 'button';
+  back.onclick = () => dialog.close();
+  const save = el('button',recipe ? 'Salvar nova versão' : 'Salvar receita');
+  const error = el('p');
+  error.className = 'editmsg';
+  error.setAttribute('role','alert');
+  form.append(main,el('h3','Ingredientes'),ingredients,feedback,add,error,back,save);
+  dialog.append(el('h2',recipe ? 'Editar receita' : 'Nova receita de ração'),form);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+
+  let pending = null;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    if (!pending) {
+      const data = new FormData(form);
+      const itens = data.getAll('ingrediente').map((nome,index)=>({
+        nome:nome.trim(),percentual:Number(data.getAll('percentual')[index])
+      }));
+      const total = itens.reduce((sum,item)=>sum+Math.round(item.percentual*1000),0);
+      if (itens.some(item=>!item.nome) || total!==100000) {
+        error.textContent = 'Preencha os ingredientes e ajuste a soma para 100%.';
+        return;
+      }
+      pending = {p_id:recipe?.formulacao_id || null,p_versao:recipe?.versao || null,
+        p_nome:data.get('nome').trim(),p_fase:data.get('fase'),p_lote_kg:data.get('lote_kg'),
+        p_ingredientes:itens,p_observacao:data.get('observacao') || null,p_operacao:crypto.randomUUID()};
+    }
+    save.disabled = true;
+    error.textContent = '';
+    try {
+      const response = await db.rpc('ninho_salvar_formulacao',pending);
+      if (response.error) throw Object.assign(new Error(response.error.message),{code:response.error.code});
+      dialog.close();
+      await refresh('Receita salva.');
+    } catch (failure) {
+      if (failure.code && !/^PGRST00/.test(failure.code)) {
+        pending = null;
+        error.textContent = failure.message;
+      } else {
+        for (const input of form.querySelectorAll('input,select,button[type=button]')) input.disabled = true;
+        back.disabled = false;
+        error.textContent = 'Não foi possível confirmar o salvamento. Clique em salvar para conferir a mesma operação.';
+      }
+      save.disabled = false;
+    }
+  };
+}
+
+async function showRecipeVersions(recipe) {
+  const result = await db.rpc('ninho_listar_formulacoes',{p_id:recipe.formulacao_id});
+  if (selectedModule !== 'fabrica_racao') return;
+  if (result.error) return msg(result.error.message);
+  const dialog = el('dialog');
+  dialog.append(el('h2','Versões da receita'));
+  for (const version of result.data) {
+    const item = el('details');
+    item.className = 'investment-box';
+    item.append(el('summary',`Versão ${version.versao} · ${version.nome} · ${feedPhases[version.fase]}`),
+      recipeCalculator(version));
+    if (version.observacao) item.append(el('p',version.observacao));
+    dialog.append(item);
+  }
+  const close = el('button','Fechar');
+  close.onclick = () => dialog.close();
+  dialog.append(close);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+async function feedRecipes(content, isCurrent, refresh) {
+  const result = await db.rpc('ninho_listar_formulacoes',{p_id:null});
+  if (!isCurrent()) return;
+  content.replaceChildren(el('h3','Formulações'));
+  if (result.error) {
+    content.append(el('p',result.error.code === 'PGRST202'
+      ? 'Aplique a atualização de formulações no Supabase.' : result.error.message));
+    return;
+  }
+  const toolbar = el('div');
+  toolbar.className = 'recipe-toolbar';
+  const newRecipe = el('button','Nova receita');
+  newRecipe.onclick = () => recipeEditor(null,refresh);
+  const filter = investmentField(toolbar,'Filtrar por fase','fase','select');
+  addOption(filter,'','Todas as fases');
+  for (const [value,label] of Object.entries(feedPhases)) addOption(filter,value,label);
+  toolbar.append(newRecipe);
+  const list = el('div');
+  const render = () => {
+    list.replaceChildren();
+    const rows = result.data.filter(item=>!filter.value || item.fase===filter.value);
+    if (!rows.length) {
+      list.append(el('p','Nenhuma receita cadastrada para exibir.'));
+      return;
+    }
+    for (const recipe of rows) {
+      const detail = el('details');
+      detail.className = 'investment-box';
+      const edit = el('button','Editar receita');
+      edit.onclick = () => recipeEditor(recipe,refresh);
+      const versions = el('button','Ver versões');
+      versions.onclick = () => showRecipeVersions(recipe);
+      detail.append(el('summary',recipe.nome +' · '+feedPhases[recipe.fase] +' · Versão '+recipe.versao),
+        recipeCalculator(recipe),edit,versions);
+      if (recipe.observacao) detail.append(el('p',recipe.observacao));
+      list.append(detail);
+    }
+  };
+  filter.onchange = render;
+  content.append(toolbar,list);
+  render();
+}
+
+function readyFeedPurchase(options) {
+  const form = el('form');
+  form.className = 'grid';
+  investmentField(form,'Ração comprada','tipo_racao','text','',true).maxLength = 120;
+  investmentField(form,'Fornecedor','fornecedor','text','',true).maxLength = 120;
+  const date = investmentField(form,'Data da compra','data','date',today(),true);
+  date.max = today();
+  const kg = investmentField(form,'Quantidade (kg)','quantidade_kg','number','',true);
+  kg.min = '0.001';
+  kg.step = '0.001';
+  const cost = investmentField(form,'Custo por kg (R$)','custo_kg','number','',true);
+  cost.min = '0';
+  cost.step = '0.01';
+  const barn = investmentField(form,'Galpão de destino (opcional)','galpao_id','select');
+  addOption(barn,'','Selecione');
+  for (const item of options.galpao_id || []) addOption(barn,item.id,item.nome);
+  const total = el('p');
+  total.className = 'note price-note';
+  total.setAttribute('role','status');
+  const update = () => {
+    total.textContent = Number.isFinite(kg.valueAsNumber) && Number.isFinite(cost.valueAsNumber)
+      ? 'Total da compra · '+money(kg.valueAsNumber*cost.valueAsNumber) : '';
+  };
+  kg.addEventListener('input',update);
+  cost.addEventListener('input',update);
+  const submit = el('button','Registrar compra');
+  form.append(total,submit);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const data = Object.fromEntries(new FormData(form));
+    if (!data.tipo_racao.trim() || !data.fornecedor.trim()) {
+      msg('Preencha a ração comprada e o fornecedor.');
+      return;
+    }
+    submit.disabled = true;
+    await completeAction('racao',()=>db.from('racao').insert({
+      tipo_racao:data.tipo_racao.trim(),fornecedor:data.fornecedor.trim(),data:data.data,
+      quantidade_kg:data.quantidade_kg,custo_kg:data.custo_kg,galpao_id:data.galpao_id || null,movimentacao:'entrada'
+    }),'Compra de ração pronta registrada.');
+    submit.disabled = false;
+  };
+  return form;
+}
+
 const factoryModes = {
   producao: {label:'Produção', movement:'Registrar produção', receipt:'Produção registrada.'},
   venda: {label:'Vendas', movement:'Registrar venda de ração', receipt:'Venda de ração registrada.'},
@@ -1557,12 +1839,13 @@ async function feedFactory(view, version) {
   navigation.setAttribute('aria-label','Movimentações da fábrica');
   const content = el('div');
   content.setAttribute('aria-live','polite');
-  view.append(cards, el('h3','Saldo por tipo de ração'), stock, catalog, navigation, content);
+  const stockHeading = el('h3','Saldo por tipo de ração');
+  view.append(cards, stockHeading, stock, catalog, navigation, content);
 
   let type = 'producao';
   let page = 0;
   let sequence = 0;
-  for (const [key,mode] of Object.entries(factoryModes)) {
+  for (const [key,mode] of Object.entries({...factoryModes, formulacoes:{label:'Formulações'}})) {
     const button = el('button',mode.label);
     button.dataset.mode = key;
     button.onclick = () => {
@@ -1578,6 +1861,16 @@ async function feedFactory(view, version) {
     const mode = type;
     for (const button of navigation.children) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
     content.setAttribute('aria-busy','true');
+    const recipesOpen = mode === 'formulacoes';
+    for (const element of [cards,stockHeading,stock,catalog]) element.hidden = recipesOpen;
+    if (recipesOpen) {
+      await feedRecipes(content,()=>version === loadVersion && current === sequence,load);
+      if (version === loadVersion && current === sequence) {
+        content.setAttribute('aria-busy','false');
+        if (feedback) msg(feedback);
+      }
+      return;
+    }
     const result = await db.rpc('ninho_painel_fabrica',{p_tipo:mode,p_pagina:page});
     if (version !== loadVersion || current !== sequence) return;
     content.setAttribute('aria-busy','false');
@@ -1695,6 +1988,198 @@ async function feedFactory(view, version) {
   await load();
 }
 
+const clientPersonTypes = {fisica:'Pessoa física',juridica:'Pessoa jurídica'};
+const clientPurchaseTypes = {avulsa:'Compra avulsa',recorrente:'Compra recorrente',assinatura:'Assinatura'};
+const clientFrequencies = {semanal:'Semanal',quinzenal:'Quinzenal',mensal:'Mensal',outra:'Outra'};
+const clientStates = Object.fromEntries('AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'
+  .split(' ').map(state=>[state,state]));
+
+const clientGroups = [
+  ['Identificação', [
+    ['tipo_pessoa','Tipo de pessoa',clientPersonTypes], ['nome','Nome completo / razão social'],
+    ['documento','Documento'], ['nome_fantasia','Nome fantasia'], ['categoria','Categoria']
+  ]],
+  ['Contato', [
+    ['responsavel_contato','Pessoa de contato'], ['telefone','Telefone','tel'],
+    ['whatsapp','WhatsApp','tel'], ['email','E-mail','email']
+  ]],
+  ['Endereço e entrega', [
+    ['cep','CEP'], ['endereco','Endereço'], ['numero','Número'],
+    ['complemento','Complemento'], ['bairro','Bairro'], ['cidade','Cidade'],
+    ['uf','UF',clientStates], ['preferencia_entrega','Preferência de entrega']
+  ]],
+  ['Perfil de compra', [
+    ['modalidade_compra','Modalidade de compra',clientPurchaseTypes],
+    ['frequencia_compra','Frequência prevista',clientFrequencies],
+    ['inicio_assinatura','Início da assinatura','date'], ['observacoes','Observações','textarea']
+  ]]
+];
+
+const clientFilters = {nome:'',tipo_pessoa:'',modalidade_compra:''};
+
+function clientFilterForm() {
+  const form = el('form');
+  form.className = 'grid client-filters';
+  const search = investmentField(form,'Buscar por nome','nome','search',clientFilters.nome);
+  search.maxLength = 120;
+  for (const [key,label,options] of [
+    ['tipo_pessoa','Tipo de pessoa',clientPersonTypes],
+    ['modalidade_compra','Modalidade de compra',clientPurchaseTypes]
+  ]) {
+    const select = investmentField(form,label,key,'select');
+    addOption(select,'','Todas');
+    for (const [value,text] of Object.entries(options)) addOption(select,value,text);
+    select.value = clientFilters[key];
+  }
+  const clear = el('button','Limpar');
+  clear.type = 'button';
+  clear.onclick = () => {
+    Object.assign(clientFilters,{nome:'',tipo_pessoa:'',modalidade_compra:''});
+    show('clientes');
+  };
+  form.append(el('button','Filtrar'),clear);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    Object.assign(clientFilters,values,{nome:values.nome.trim()});
+    show('clientes');
+  };
+  return form;
+}
+
+function detailedClientForm(row, onSave) {
+  const form = el('form');
+  form.className = 'grid client-form';
+  const controls = {};
+  const labels = {};
+  const maxLengths = {nome_fantasia:120,responsavel_contato:120,whatsapp:40,numero:30,
+    bairro:100,complemento:120,cep:20,preferencia_entrega:160,observacoes:1000};
+
+  for (const [title,fields] of clientGroups) {
+    const group = el('fieldset');
+    group.append(el('legend',title));
+    for (const [name,text,type = 'text'] of fields) {
+      const label = el('label');
+      const caption = el('span',text);
+      const control = el(typeof type === 'object' ? 'select' : type === 'textarea' ? 'textarea' : 'input');
+      control.name = name;
+      control.required = ['tipo_pessoa','nome','modalidade_compra'].includes(name);
+      if (typeof type === 'object') {
+        addOption(control,'','Selecione');
+        for (const [value,description] of Object.entries(type)) addOption(control,value,description);
+      } else if (type !== 'textarea') {
+        control.type = type;
+      }
+      control.value = row?.[name] ?? '';
+      if (name in maxLengths) control.maxLength = maxLengths[name];
+      if (name==='preferencia_entrega') control.placeholder='Ex. receber na terça-feira de manhã';
+      label.append(caption,control);
+      group.append(label);
+      controls[name] = control;
+      labels[name] = {label,caption};
+    }
+    form.append(group);
+  }
+  const visible = (name, show) => {
+    labels[name].label.hidden = !show;
+    controls[name].disabled = !show;
+  };
+  const sync = () => {
+    const company = controls.tipo_pessoa.value==='juridica';
+    const purchase = controls.modalidade_compra.value;
+    labels.nome.caption.textContent = company ? 'Razão social' : controls.tipo_pessoa.value==='fisica' ? 'Nome completo' : 'Nome completo / razão social';
+    labels.documento.caption.textContent = company ? 'CNPJ' : controls.tipo_pessoa.value==='fisica' ? 'CPF' : 'Documento';
+    visible('nome_fantasia',company);
+    visible('frequencia_compra',['recorrente','assinatura'].includes(purchase));
+    visible('inicio_assinatura',purchase==='assinatura');
+  };
+  controls.tipo_pessoa.onchange = sync;
+  controls.modalidade_compra.onchange = sync;
+  sync();
+
+  const submit = el('button',row ? 'Salvar alterações' : 'Cadastrar cliente');
+  const status = el('p');
+  status.className = 'editmsg price-note';
+  status.setAttribute('role','alert');
+  form.append(submit,status);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const data = {};
+    for (const [name,control] of Object.entries(controls)) {
+      data[name] = control.disabled ? null : control.value.trim() || null;
+    }
+    if (!data.nome || !data.tipo_pessoa || !data.modalidade_compra) {
+      status.textContent = 'Informe o nome, o tipo de pessoa e a modalidade de compra.';
+      return;
+    }
+    submit.disabled = true;
+    status.textContent = '';
+    try {
+      const response = row
+        ? await db.from('clientes').update(data).eq('id',row.id).select('id').single()
+        : await db.from('clientes').insert(data);
+      if (response.error) throw new Error(response.error.message);
+      await onSave();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  return form;
+}
+
+function newClientPanel() {
+  const panel = el('details');
+  panel.className = 'investment-box';
+  panel.append(el('summary','Novo cliente'),detailedClientForm(null,async()=>{
+    if (selectedModule === 'clientes') {
+      await show('clientes');
+      if (selectedModule === 'clientes') msg('Cliente cadastrado.');
+    }
+  }));
+  return panel;
+}
+
+function editDetailedClient(row) {
+  const dialog = el('dialog');
+  const close = el('button','Voltar');
+  close.onclick = () => dialog.close();
+  dialog.append(el('h2','Editar cliente'),detailedClientForm(row,async()=>{
+    dialog.close();
+    if (selectedModule === 'clientes') {
+      await show('clientes');
+      if (selectedModule === 'clientes') msg('Cadastro atualizado.');
+    }
+  }),close);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function viewClientDetails(row) {
+  const dialog = el('dialog');
+  dialog.append(el('h2',row.nome));
+  for (const [title,fields] of clientGroups) {
+    const list = el('dl');
+    for (const [name,label,type] of fields) {
+      if (name === 'nome' || !row[name]) continue;
+      const labelToUse = name==='documento'
+        ? (row.tipo_pessoa==='juridica' ? 'CNPJ' : row.tipo_pessoa==='fisica' ? 'CPF' : label) : label;
+      const value = typeof type==='object' ? type[row[name]] : type==='date' ? investmentDate(row[name]) : row[name];
+      list.append(el('dt',labelToUse),el('dd',value));
+    }
+    if (list.childElementCount) dialog.append(el('h3',title),list);
+  }
+  const close = el('button','Fechar');
+  close.onclick = () => dialog.close();
+  dialog.append(close);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 async function show(key, page = 0, teamResult) {
   selectedModule = key;
   const version = ++loadVersion;
@@ -1731,14 +2216,21 @@ async function show(key, page = 0, teamResult) {
   view.append(placeholder);
 
   try {
-    const data = db.from(key).select('*').order('id', {ascending: false})
+    let data = db.from(key).select('*').order('id', {ascending: false})
       .range(page * pageSize, (page + 1) * pageSize);
+    const clientSchema = key === 'clientes' ? db.from('clientes').select('tipo_pessoa').limit(0) : null;
+    if (clientSchema) {
+      if (clientFilters.nome) data = data.ilike('nome', '%' + clientFilters.nome + '%');
+      for (const field of ['tipo_pessoa','modalidade_compra']) {
+        if (clientFilters[field]) data = data.eq(field,clientFilters[field]);
+      }
+    }
     const stock = key === 'estoque' || key === 'vendas' && !manager
       ? db.from('estoque_ovos').select('linha,quantidade').order('linha') : null;
     const plantel = ['mortalidade', 'lotes'].includes(key)
       ? db.from('ninho_plantel_atual').select('*').order('identificacao') : null;
-    const [result, options, stockResult, plantelResult] = await Promise.all([
-      data, canRegister ? referenceChoices(key) : {}, stock, plantel
+    const [result, options, stockResult, plantelResult, clientSchemaResult] = await Promise.all([
+      data, canRegister ? referenceChoices(key) : {}, stock, plantel, clientSchema
     ]);
     if (version !== loadVersion) return;
     const failed = [result, stockResult, plantelResult].find(response => response?.error);
@@ -1783,9 +2275,16 @@ async function show(key, page = 0, teamResult) {
     if (plantelResult?.data.length) {
       view.append(el('h3', 'Plantel por lote'), tableFor('plantel', plantelResult.data, false));
     }
-    if (canRegister) view.append(registerForm(key, options));
+    const detailedClients = key === 'clientes' && !clientSchemaResult?.error;
+    if (detailedClients) {
+      if (canRegister) view.append(newClientPanel());
+      view.append(clientFilterForm());
+    } else if (canRegister) {
+      if (key === 'clientes') view.append(el('p','A atualização do cadastro de clientes ainda precisa ser aplicada no Supabase.'));
+      view.append(key === 'racao' ? readyFeedPurchase(options) : registerForm(key, options));
+    }
     if (rows.length) {
-      view.append(tableFor(key, rows, (key === 'vendas' && (manager || profile.perfil === 'comercial')) ||
+      view.append(tableFor(key, rows, detailedClients || (key === 'vendas' && (manager || profile.perfil === 'comercial')) ||
         (admin && (editableRecords.has(key) || reversibleModules.has(key))),
         people));
       const exportButton = el('button', 'Exportar página CSV');

@@ -886,7 +886,154 @@ async function show(key, page = 0, teamResult) {
 }
 
 async function dashboard(v){if(profile.perfil!=='administrador')return;const now=new Date(),start=now.toISOString().slice(0,7)+'-01',end=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+1,1)).toISOString().slice(0,10);const queries=[db.from('producao').select('ovos_coletados').gte('data',start).lt('data',end).eq('aprovado',true),db.from('vendas').select('valor_total').gte('data',start).lt('data',end).in('status',['aprovado','entregue']),db.from('despesas').select('valor').gte('data',start).lt('data',end),db.from('comissoes').select('valor').eq('status','prevista')];const rs=await Promise.all(queries);if(rs.some(r=>r.error)){msg(rs.find(r=>r.error).error.message);return}const sum=(i,k)=>rs[i].data.reduce((a,b)=>a+Number(b[k]||0),0);const g=el('div');g.className='metrics';for(const [k,n] of [['Ovos aprovados no mês',sum(0,'ovos_coletados')],['Vendas aprovadas no mês',money(sum(1,'valor_total'))],['Despesas registradas no mês',money(sum(2,'valor'))],['Saldo gerencial parcial',money(sum(1,'valor_total')-sum(2,'valor'))],['Comissões previstas (todos os períodos)',money(sum(3,'valor'))]]){const x=el('div',k);x.className='metric';x.append(el('h3',n));g.append(x)}v.append(g,el('p','Saldo parcial: não equivale a lucro líquido contábil. Depende do lançamento integral dos custos.'))}
-function simulator(v){if(profile.perfil!=='administrador')return;const params=[['aves',2500],['postura_pct',86],['perdas_pct',2],['venda_pct',98],['premium_pct',20],['selecao_premium_pct',90],['preco_tradicional',1.00],['preco_premium',1.20],['racao_g_dia',110],['racao_tradicional_kg',2.60],['racao_premium_kg',3.20],['embalagem_por_ovo',0.06],['aluguel',8500],['folha_encargos',8000],['energia_agua',1500],['transporte',1500],['sanidade',500],['manutencao',500],['outros',500],['impostos_pct',6],['comissao_pct',3],['reposicao_mensal',1000],['depreciacao',1000],['juros',0],['capital_giro_dias',45],['investimento',231000]];const f=el('form');f.className='grid';const labels=['Quantidade de aves','Taxa de postura (%)','Perdas na coleta (%)','Venda dos ovos aptos (%)','Aves na linha Caipira (%)','Aproveitamento Caipira (%)','Ovo Reserva Cage Free (R$)','Ovo Caipira (R$)','Ração por ave (g/dia)','Ração Reserva (R$/kg)','Ração Caipira (R$/kg)','Embalagem (R$/ovo)','Aluguel (R$/mês)','Folha e encargos (R$/mês)','Energia e água (R$/mês)','Transporte (R$/mês)','Sanidade (R$/mês)','Manutenção (R$/mês)','Outros custos (R$/mês)','Impostos sobre receita (%)','Comissões sobre receita (%)','Reposição (R$/mês)','Depreciação (R$/mês)','Juros (R$/mês)','Capital de giro (dias)','Investimento inicial (R$)'];let group;for(const [k,n] of params){const idx=params.findIndex(x=>x[0]===k);if([0,6,8,12,19,24].includes(idx)){group=el('fieldset');group.append(el('legend',({0:'Plantel e produtividade',6:'Preços de venda',8:'Alimentação e embalagem',12:'Despesas operacionais',19:'Tributos e provisões',24:'Investimento e capital de giro'})[idx]));f.append(group)}const l=el('label',labels[idx]),i=el('input');i.type='number';i.min=0;i.step='any';i.value=n;i.name=k;i.required=true;if(k.endsWith('_pct'))i.max=100;l.append(i);group.append(l)}const out=el('div');out.className='metrics';f.append(el('button','Calcular'));v.append(el('p','Projeção de 30 dias. Não altera a produção nem o financeiro real.'),f,out);f.onsubmit=e=>{e.preventDefault();const p=Object.fromEntries([...new FormData(f)].map(([k,n])=>[k,Number(n)]));const ovos=p.aves*30*p.postura_pct/100*(1-p.perdas_pct/100)*p.venda_pct/100, premium=ovos*p.premium_pct/100*p.selecao_premium_pct/100, reserva=ovos*(1-p.premium_pct/100), receita=reserva*p.preco_tradicional+premium*p.preco_premium,racao=p.aves*30*p.racao_g_dia/1000*((1-p.premium_pct/100)*p.racao_tradicional_kg+p.premium_pct/100*p.racao_premium_kg), custos=racao+(reserva+premium)*p.embalagem_por_ovo+p.aluguel+p.folha_encargos+p.energia_agua+p.transporte+p.sanidade+p.manutencao+p.outros+receita*(p.impostos_pct+p.comissao_pct)/100+p.reposicao_mensal+p.depreciacao+p.juros,lucro=receita-custos;out.replaceChildren();for(const [k,n] of [['Ovos vendidos por dia',Math.round((reserva+premium)/30)],['Ovos vendidos por semana',Math.round((reserva+premium)/30*7)],['Ovos vendidos por mês',Math.round(reserva+premium)],['Ovos Caipira',Math.round(premium)],['Ovos Reserva',Math.round(reserva)],['Ovos vendidos em 12 meses (ritmo constante)',Math.round((reserva+premium)*12)],['Receita',money(receita)],['Ração',money(racao)],['Custos totais',money(custos)],['Lucro líquido estimado',money(lucro)],['Margem líquida estimada',receita?(lucro/receita*100).toFixed(1)+'%':'—'],['Comissões estimadas',money(receita*p.comissao_pct/100)],['Lucro anualizado',money(lucro*12)],...[30000,60000,100000,150000,200000,300000,400000,500000,750000,1000000].map(meta=>['Distância da meta '+money(meta),money(Math.max(0,meta-lucro))]),['Capital de giro estimado',money(custos*p.capital_giro_dias/30)],['Retorno simples',lucro>0?(p.investimento/lucro).toFixed(1)+' meses':'Sem retorno positivo']]){const x=el('div',k);x.className='metric';x.append(el('h3',n));out.append(x)}const save=el('button','Salvar cenário');save.onclick=async()=>{const r=await db.from('simulacoes').insert({nome:'Cenário '+new Date().toLocaleString('pt-BR'),quantidade_poedeiras:p.aves,parametros:p,resultados:{ovos:reserva+premium,caipira:premium,reserva,receita,racao,custos,lucro}});msg(r.error?r.error.message:'Cenário salvo.');};out.append(save);const print=el('button','Imprimir / salvar PDF');print.onclick=()=>window.print();out.append(print)};f.requestSubmit();}
+function simulator(view) {
+  if (profile.perfil !== 'administrador') return;
+
+  const sections = [
+    ['Plantel e produtividade', [
+      ['aves_reserva', 'Galinhas Cage Free', 2000],
+      ['aves_caipira', 'Galinhas Caipiras', 500],
+      ['postura_pct', 'Taxa de postura (%)', 86],
+      ['perdas_pct', 'Perdas na coleta (%)', 2],
+      ['venda_pct', 'Venda dos ovos aptos (%)', 98]
+    ]],
+    ['Preços de venda', [
+      ['preco_tradicional', 'Ovo Reserva Cage Free (R$)', 1.00],
+      ['preco_premium', 'Ovo Caipira (R$)', 1.20]
+    ]],
+    ['Alimentação e embalagem', [
+      ['racao_g_dia', 'Ração por ave (g/dia)', 110],
+      ['racao_tradicional_kg', 'Ração Reserva (R$/kg)', 2.60],
+      ['racao_premium_kg', 'Ração Caipira (R$/kg)', 3.20],
+      ['embalagem_por_ovo', 'Embalagem (R$/ovo)', 0.06]
+    ]],
+    ['Despesas operacionais', [
+      ['aluguel', 'Aluguel (R$/mês)', 8500],
+      ['folha_encargos', 'Folha e encargos (R$/mês)', 8000],
+      ['energia_agua', 'Energia e água (R$/mês)', 1500],
+      ['transporte', 'Transporte (R$/mês)', 1500],
+      ['sanidade', 'Sanidade (R$/mês)', 500],
+      ['manutencao', 'Manutenção (R$/mês)', 500],
+      ['outros', 'Outros custos (R$/mês)', 500]
+    ]],
+    ['Tributos e provisões', [
+      ['impostos_pct', 'Impostos sobre receita (%)', 6],
+      ['comissao_pct', 'Comissões sobre receita (%)', 3],
+      ['reposicao_mensal', 'Reposição (R$/mês)', 1000],
+      ['depreciacao', 'Depreciação (R$/mês)', 1000],
+      ['juros', 'Juros (R$/mês)', 0]
+    ]],
+    ['Investimento e capital de giro', [
+      ['capital_giro_dias', 'Capital de giro (dias)', 45],
+      ['investimento', 'Investimento inicial (R$)', 231000]
+    ]]
+  ];
+  const form = el('form');
+  form.className = 'grid';
+  for (const [title, fields] of sections) {
+    const group = el('fieldset');
+    group.append(el('legend', title));
+    for (const [name, label, value] of fields) {
+      const wrapper = el('label', label);
+      const input = el('input');
+      input.type = 'number';
+      input.min = 0;
+      input.step = name.startsWith('aves_') ? 1 : 'any';
+      input.value = value;
+      input.name = name;
+      input.required = true;
+      if (name.endsWith('_pct')) input.max = 100;
+      wrapper.append(input);
+      group.append(wrapper);
+    }
+    form.append(group);
+  }
+
+  const totalLabel = el('label', 'Total de galinhas');
+  const totalInput = el('input');
+  totalInput.type = 'text';
+  totalInput.readOnly = true;
+  totalLabel.append(totalInput);
+  const reservaInput = form.elements.namedItem('aves_reserva');
+  const caipiraInput = form.elements.namedItem('aves_caipira');
+  caipiraInput.parentElement.after(totalLabel);
+
+  const updateTotal = () => {
+    const aves = Number(reservaInput.value) + Number(caipiraInput.value);
+    totalInput.value = aves.toLocaleString('pt-BR');
+    caipiraInput.setCustomValidity(aves > 2147483647 ? 'O total de galinhas excede o limite do simulador.' : '');
+  };
+  reservaInput.addEventListener('input', updateTotal);
+  caipiraInput.addEventListener('input', updateTotal);
+  updateTotal();
+
+  const results = el('div');
+  results.className = 'metrics';
+  form.append(el('button', 'Calcular'));
+  view.append(el('p', 'Projeção de 30 dias. Não altera a produção nem o financeiro real.'), form, results);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const p = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, Number(value)]));
+    // Mantém nos novos cenários os campos usados pelas simulações anteriores.
+    p.aves = p.aves_reserva + p.aves_caipira;
+    p.premium_pct = p.aves ? (p.aves_caipira / p.aves) * 100 : 0;
+    p.selecao_premium_pct = 100;
+
+    const ovosPorAve = 30 * p.postura_pct / 100 * (1 - p.perdas_pct / 100) * p.venda_pct / 100;
+    const reserva = p.aves_reserva * ovosPorAve;
+    const caipira = p.aves_caipira * ovosPorAve;
+    const ovos = reserva + caipira;
+    const receita = reserva * p.preco_tradicional + caipira * p.preco_premium;
+    const racao = (30 * p.racao_g_dia / 1000)
+      * (p.aves_reserva * p.racao_tradicional_kg + p.aves_caipira * p.racao_premium_kg);
+    const custos = racao + ovos * p.embalagem_por_ovo + p.aluguel + p.folha_encargos + p.energia_agua
+      + p.transporte + p.sanidade + p.manutencao + p.outros
+      + receita * (p.impostos_pct + p.comissao_pct) / 100
+      + p.reposicao_mensal + p.depreciacao + p.juros;
+    const lucro = receita - custos;
+    const metas = [30000, 60000, 100000, 150000, 200000, 300000, 400000, 500000, 750000, 1000000];
+
+    results.replaceChildren();
+    for (const [label, value] of [
+      ['Ovos vendidos por dia', Math.round(ovos / 30)],
+      ['Ovos vendidos por semana', Math.round(ovos / 30 * 7)],
+      ['Ovos vendidos por mês', Math.round(ovos)],
+      ['Ovos Caipira', Math.round(caipira)],
+      ['Ovos Reserva', Math.round(reserva)],
+      ['Ovos vendidos em 12 meses (ritmo constante)', Math.round(ovos * 12)],
+      ['Receita', money(receita)],
+      ['Ração', money(racao)],
+      ['Custos totais', money(custos)],
+      ['Lucro líquido estimado', money(lucro)],
+      ['Margem líquida estimada', receita ? (lucro / receita * 100).toFixed(1) + '%' : '—'],
+      ['Comissões estimadas', money(receita * p.comissao_pct / 100)],
+      ['Lucro anualizado', money(lucro * 12)],
+      ...metas.map(meta => ['Distância da meta ' + money(meta), money(Math.max(0, meta - lucro))]),
+      ['Capital de giro estimado', money(custos * p.capital_giro_dias / 30)],
+      ['Retorno simples', lucro > 0 ? (p.investimento / lucro).toFixed(1) + ' meses' : 'Sem retorno positivo']
+    ]) {
+      const metric = el('div', label);
+      metric.className = 'metric';
+      metric.append(el('h3', String(value)));
+      results.append(metric);
+    }
+
+    const save = el('button', 'Salvar cenário');
+    save.onclick = async () => {
+      const result = await db.from('simulacoes').insert({
+        nome: 'Cenário ' + new Date().toLocaleString('pt-BR'),
+        quantidade_poedeiras: p.aves,
+        parametros: p,
+        resultados: { ovos, caipira, reserva, receita, racao, custos, lucro }
+      });
+      msg(result.error ? result.error.message : 'Cenário salvo.');
+    };
+    const print = el('button', 'Imprimir / salvar PDF');
+    print.onclick = () => window.print();
+    results.append(save, print);
+  };
+  form.requestSubmit();
+}
 const companyFields={nome:'Nome fantasia',razao_social:'Razão social',cnpj:'CNPJ',inscricao_estadual:'Inscrição estadual',endereco:'Endereço',cidade:'Cidade',uf:'UF',cep:'CEP',telefone:'Telefone / WhatsApp',email:'E-mail',site:'Site',responsavel:'Responsável',registro_sanitario:'Registro sanitário',slogan:'Slogan'};
 let company={};
 async function loadCompany(){const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(!r.error&&r.data){company=r.data;document.querySelector('header h1').textContent=(company.nome||'Ninho dos Quatro')+' | Cloud';document.title=(company.nome||'Ninho dos Quatro')+' ERP';if(company.logo&&/^data:image\/(png|jpeg|webp);base64,/.test(company.logo))document.querySelector('header img').src=company.logo;else document.querySelector('header img').src='logo.png';}}

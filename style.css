@@ -105,3 +105,16 @@ dialog dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 @media print {
   .status-cancelado { color: #992621; print-color-adjust: exact; }
 }
+
+.company-month {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 14px 0;
+}
+.company-month button { margin: 0; }
+.company-financial-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.company-financial-table .financial-subtotal { font-weight: 700; background: #edf2eb; }
+.company-costs { margin-top: 26px; }
+@media print { .company-month { display: none; } }

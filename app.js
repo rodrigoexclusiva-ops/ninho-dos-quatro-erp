@@ -34,10 +34,11 @@ async function start() {
   $('who').textContent = profile.nome + ' | ' + profile.perfil;
   const admin = profile.perfil === 'administrador';
   const modules = admin
-    ? ['painel', 'configuracoes', 'simulador', ...Object.keys(defs).flatMap(key => key === 'racao' ? [key, 'fabrica_racao'] : [key])]
+    ? ['painel', 'dre', 'configuracoes', 'simulador', ...Object.keys(defs).flatMap(key => key === 'racao' ? [key, 'fabrica_racao'] : [key])]
     : access[profile.perfil] || [];
   const moduleLabels = {
     painel: 'Visão geral',
+    dre: 'DRE',
     configuracoes: 'Configurações administrativas',
     simulador: 'Simulador financeiro',
     fabrica_racao: 'Fábrica de ração'
@@ -1090,7 +1091,7 @@ let selectedModule, loadVersion = 0;
 const pageSize = 100;
 
 const investmentStatuses = {planejado: 'Planejado', parcial: 'Pago em parte', vencido: 'Vencido', quitado: 'Quitado'};
-const investmentCategories = ['Obras e galpões', 'Equipamentos', 'Aquisição de aves', 'Fábrica de ração', 'Energia e água', 'Veículos', 'Outros'];
+const investmentCategories = ['Compra do imóvel', 'Obras e galpões', 'Equipamentos', 'Aquisição de aves', 'Fábrica de ração', 'Energia e água', 'Veículos', 'Outros'];
 
 function investmentField(form, label, name, type, value = '', required = false) {
   const wrapper = el('label', label);
@@ -1126,13 +1127,14 @@ function investmentTable(columns) {
   return {wrapper, body};
 }
 
-function newInvestmentForm() {
+function newInvestmentForm(module = 'investimentos') {
   const section = el('details');
   section.className = 'investment-box';
   const form = el('form');
   form.className = 'grid';
   investmentField(form, 'Descrição', 'descricao', 'text', '', true).placeholder = 'Ex. reforma do telhado do Galpão 1';
-  const category = investmentField(form, 'Categoria', 'categoria', 'text', '', true);
+  const category = investmentField(form, 'Categoria', 'categoria', 'text',
+    module === 'configuracoes' ? 'Compra do imóvel' : '', true);
   category.setAttribute('list', 'investment-categories');
   const suggestions = el('datalist');
   suggestions.id = 'investment-categories';
@@ -1152,13 +1154,13 @@ function newInvestmentForm() {
       return;
     }
     submit.disabled = true;
-    await completeAction('investimentos', () => db.from('investimentos').insert({
+    await completeAction(module, () => db.from('investimentos').insert({
       descricao: fields.descricao.trim(), categoria: fields.categoria.trim(), valor: fields.valor,
       data: fields.data, vencimento: fields.vencimento || null
     }), 'Investimento registrado.');
     submit.disabled = false;
   };
-  section.append(el('summary', 'Novo investimento'), form);
+  section.append(el('summary', module === 'configuracoes' ? 'Lançar compra do imóvel ou investimento' : 'Novo investimento'), form);
   return section;
 }
 
@@ -2269,12 +2271,15 @@ async function show(key, page = 0, teamResult) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.module === key));
   msg('');
   const view = $('view');
-  const headings = {painel: 'Visão geral', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
+  const headings = {painel: 'Visão geral', dre: 'DRE gerencial', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
   const manager = profile.perfil === 'gerente';
   view.replaceChildren(el('h2', manager && key === 'vendas' ? 'Autorizações de desconto' : defs[key]?.[0] || headings[key]));
   if (key === 'configuracoes') return settings(view);
   if (key === 'simulador') return simulator(view);
-  if (key === 'painel') return dashboard(view);
+  if (key === 'painel' || key === 'dre') {
+    if (profile.perfil === 'administrador') return companyFinance(view,key,version);
+    return;
+  }
   const admin = profile.perfil === 'administrador';
   if (!admin && !(access[profile.perfil] || []).includes(key)) return;
   if (key === 'fabrica_racao' && admin) {
@@ -2391,7 +2396,351 @@ async function show(key, page = 0, teamResult) {
   }
 }
 
-async function dashboard(v){if(profile.perfil!=='administrador')return;const now=new Date(),start=now.toISOString().slice(0,7)+'-01',end=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+1,1)).toISOString().slice(0,10);const queries=[db.from('producao').select('ovos_coletados').gte('data',start).lt('data',end).eq('aprovado',true),db.from('vendas').select('valor_total').gte('data',start).lt('data',end).in('status',['aprovado','entregue']),db.from('despesas').select('valor').gte('data',start).lt('data',end),db.from('comissoes').select('valor').eq('status','prevista')];const rs=await Promise.all(queries);if(rs.some(r=>r.error)){msg(rs.find(r=>r.error).error.message);return}const sum=(i,k)=>rs[i].data.reduce((a,b)=>a+Number(b[k]||0),0);const g=el('div');g.className='metrics';for(const [k,n] of [['Ovos aprovados no mês',sum(0,'ovos_coletados')],['Vendas aprovadas no mês',money(sum(1,'valor_total'))],['Despesas registradas no mês',money(sum(2,'valor'))],['Saldo gerencial parcial',money(sum(1,'valor_total')-sum(2,'valor'))],['Comissões previstas (todos os períodos)',money(sum(3,'valor'))]]){const x=el('div',k);x.className='metric';x.append(el('h3',n));g.append(x)}v.append(g,el('p','Saldo parcial: não equivale a lucro líquido contábil. Depende do lançamento integral dos custos.'))}
+const costTypes = {
+  fixa:'Fixo', variavel:'Variável', depreciacao:'Depreciação', financeira:'Despesa financeira',
+  tributo_vendas:'Tributo sobre vendas', tributo_resultado:'Tributo sobre o resultado'
+};
+const costCategories = [
+  'Aluguel','Internet','Energia elétrica','Água','Limpeza','Gasolina e combustível','Folha e encargos',
+  'Ração consumida','Insumos', 'Embalagens e rótulos','Vacinas e sanidade','Fretes','Manutenção',
+  'Contabilidade','Seguros','Taxas bancárias','Juros','Tributos','Depreciação','Outros'
+];
+let financeMonth = today().slice(0,7);
+
+function financialCards(entries) {
+  const cards = el('div');
+  cards.className = 'metrics';
+  for (const [title,value,negative] of entries) {
+    const cell = el('div',title);
+    cell.className = 'metric';
+    if (negative) cell.classList.add('negative');
+    cell.append(el('h3',value));
+    cards.append(cell);
+  }
+  return cards;
+}
+
+function dreRows(d) {
+  return [
+    ['Receita de ovos entregues',d.vendas_ovos], ['Receita de vendas de ração',d.vendas_racao],
+    ['Receita bruta',d.receita,true], ['(-) Tributos sobre vendas',-d.tributos_vendas],
+    ['Receita líquida',d.receita-d.tributos_vendas,true],
+    ['(-) Custos e despesas variáveis',-d.variaveis], ['(-) Comissões das vendas do período',-d.comissoes],
+    ['Margem de contribuição',d.contribuicao,true], ['(-) Custos e despesas fixos',-d.fixos],
+    ['(-) Depreciação',-d.depreciacao], ['(-) Despesas financeiras',-d.financeiras],
+    ['(-) Custos sem classificação',-d.outros], ['(-) Tributos sobre o resultado',-d.tributos_resultado],
+    ['Resultado líquido gerencial',d.resultado,true]
+  ];
+}
+
+function renderDre(data) {
+  const table = investmentTable(['Demonstrativo','Valor']);
+  table.wrapper.classList.add('company-financial-table');
+  for (const [label,value,total] of dreRows(data)) {
+    const row = el('tr');
+    if (total) row.className = 'financial-subtotal';
+    row.append(el('td',label),el('td',money(value)));
+    table.body.append(row);
+  }
+  return table.wrapper;
+}
+
+function financialReview(data) {
+  const review = el('div');
+  if (data.sem_classificacao || data.sem_data) {
+    review.append(el('p',`${data.sem_classificacao} custo(s) do período sem classificação e ${data.sem_data} sem data. Revise em Configurações administrativas.`));
+  }
+  if (!data.lancamentos) review.append(el('p','Ainda não há despesas lançadas neste período.'));
+  review.append(el('p','O resultado usa as receitas e os custos lançados no período. Registre também o consumo de ração e insumos, os tributos e os demais custos aplicáveis.'));
+  return review;
+}
+
+async function companyFinance(view, mode, version) {
+  const form = el('form');
+  form.className = 'company-month';
+  const month = investmentField(form,'Mês de referência','mes','month',financeMonth,true);
+  month.max = today().slice(0,7);
+  const output = el('section');
+  output.setAttribute('aria-live','polite');
+  const apply = el('button','Consultar mês');
+  form.append(apply);
+  view.append(form,output);
+  let sequence = 0;
+  const openCosts = el('button','Lançar custos da empresa');
+  openCosts.onclick = async () => {
+    await show('configuracoes');
+    document.getElementById('custos-empresa')?.scrollIntoView();
+  };
+
+  const load = async () => {
+    const current = ++sequence;
+    output.textContent = 'Carregando dados do mês…';
+    const response = await db.rpc('ninho_painel_empresa',{p_mes:month.value+'-01'});
+    if (version !== loadVersion || current !== sequence) return;
+    output.replaceChildren();
+    if (response.error?.code === 'PGRST202') {
+      output.append(el('p','Aplique a atualização do painel e do DRE no Supabase.'));
+      return;
+    }
+    if (response.error || !response.data) {
+      output.append(el('p',response.error?.message || 'Não foi possível consultar este período.'));
+      return;
+    }
+    const data = response.data;
+    const period = 'Dados de ' + investmentDate(data.mes) + ' a ' + investmentDate(data.ate);
+    output.append(el('p',period));
+    if (mode === 'dre') {
+      output.append(renderDre(data),financialReview(data));
+      const print = el('button','Imprimir / salvar PDF');
+      print.onclick = () => window.print();
+      output.append(print,openCosts);
+      return;
+    }
+
+    output.append(financialCards([
+      ['Receita do período',money(data.receita)],['Custos e despesas',money(Number(data.despesas)+Number(data.comissoes))],
+      ['Resultado líquido gerencial',money(data.resultado),data.resultado<0],
+      ['Ovos produzidos',Number(data.ovos_produzidos).toLocaleString('pt-BR')],
+      ['Ovos em estoque hoje',Number(data.ovos_em_estoque).toLocaleString('pt-BR')],
+      ['Pedidos de ovos a entregar',money(data.pedidos_a_entregar)]
+    ]));
+    const margin = data.receita>0 ? (Number(data.contribuicao)/Number(data.receita)).toLocaleString('pt-BR',
+      {style:'percent',maximumFractionDigits:2}) : '—';
+    const remaining = data.equilibrio === null ? null : Math.max(0,Number(data.equilibrio)-Number(data.receita));
+    output.append(el('h3','Ponto de equilíbrio'),financialCards([
+      ['Custos do mês a cobrir',money(data.custos_base_mes)],
+      ['Margem de contribuição',margin,data.contribuicao<0],
+      ['Faturamento mínimo',data.equilibrio===null ? '—' : money(data.equilibrio)],
+      [remaining===0 ? 'Meta de equilíbrio atingida' : 'Quanto falta vender',remaining===null ? '—' : money(remaining)]
+    ]));
+    if (data.equilibrio===null) {
+      output.append(el('p','O ponto de equilíbrio é calculado quando há receita, margem de contribuição positiva e custos do período classificados.'));
+    } else {
+      output.append(el('p','Usa a margem apurada até a data e os custos fixos, despesas financeiras e depreciação lançados para o mês inteiro.'));
+    }
+    output.append(el('h3','Fluxo de caixa registrado'),financialCards([
+      ['Recebimentos confirmados',money(data.entradas)],
+      ['Despesas e comissões pagas',money(Number(data.despesas_pagas)+Number(data.comissoes_pagas))],
+      ['Investimentos registrados',money(data.investimentos_registrados)],
+      ['Investimentos pagos',money(data.investimentos_pagos)],
+      ['Saldo de caixa do período',money(data.caixa),data.caixa<0]
+    ]),el('p','As vendas de ração entram no resultado. O caixa mostra os recebimentos confirmados registrados no ERP. A compra do imóvel aparece em investimentos.'));
+    if (data.categorias.length) {
+      const categories = investmentTable(['Categoria de custo','Total do período']);
+      categories.wrapper.classList.add('company-financial-table');
+      for (const entry of data.categorias) {
+        const row = el('tr');
+        row.append(el('td',entry.categoria),el('td',money(entry.total)));
+        categories.body.append(row);
+      }
+      output.append(el('h3','Custos por categoria'),categories.wrapper);
+    }
+    const dre = el('button','Abrir DRE do mês');
+    dre.onclick = () => show('dre');
+    output.append(financialReview(data),dre,openCosts);
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    financeMonth = month.value;
+    load();
+  };
+  await load();
+}
+
+function costTypeSelect(form,value) {
+  const field = investmentField(form,'Classificação do custo','natureza_financeira','select','',true);
+  addOption(field,'','Selecione');
+  for (const [key,label] of Object.entries(costTypes)) addOption(field,key,label);
+  field.value = value || '';
+  return field;
+}
+
+function costRegistration(onSave) {
+  const details = el('details');
+  details.className = 'investment-box';
+  const form = el('form');
+  form.className = 'grid';
+  investmentField(form,'Descrição','descricao','text','',true).maxLength = 150;
+  const category = investmentField(form,'Categoria','categoria','text','',true);
+  category.setAttribute('list','company-cost-categories');
+  category.maxLength = 100;
+  const options = el('datalist');
+  options.id = 'company-cost-categories';
+  for (const item of costCategories) addOption(options,item,item);
+  costTypeSelect(form);
+  investmentField(form,'Fornecedor','fornecedor','text').maxLength = 120;
+  const amount = investmentField(form,'Valor (R$)','valor','number','',true);
+  amount.min = '0.01';
+  amount.max = '999999999999.99';
+  amount.step = '0.01';
+  investmentField(form,'Competência','data_competencia','date',today(),true);
+  investmentField(form,'Vencimento','vencimento','date');
+  investmentField(form,'Observação','observacao','text').maxLength = 300;
+  const save = el('button','Registrar custo');
+  const status = el('p');
+  status.className = 'editmsg price-note';
+  status.setAttribute('role','alert');
+  form.append(options,status,save);
+  details.append(el('summary','Novo custo da empresa'),form);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const data = Object.fromEntries(new FormData(form));
+    for (const key of ['descricao','categoria','fornecedor','observacao']) data[key] = data[key].trim() || null;
+    data.vencimento ||= null;
+    data.data = data.data_competencia;
+    if (!data.categoria || !data.descricao) {
+      status.textContent = 'Informe a descrição e a categoria.';
+      return;
+    }
+    save.disabled = true;
+    try {
+      const response = await db.from('despesas').insert(data);
+      if (response.error) throw new Error(response.error.message);
+      form.reset();
+      await onSave(data.data_competencia.slice(0,7));
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      save.disabled = false;
+    }
+  };
+  return details;
+}
+
+function costActionDialog(item, payment, refresh) {
+  const dialog = el('dialog');
+  const form = el('form');
+  form.className = 'grid';
+  if (payment) {
+    const value = investmentField(form,'Valor pago (R$)','valor','number','',true);
+    value.min = '0.01';
+    value.max = (Math.round(Number(item.valor)*100)-Math.round(Number(item.valor_pago)*100))/100;
+    value.step = '0.01';
+    const date = investmentField(form,'Data do pagamento','data','date',today(),true);
+    date.max = today();
+    const method = investmentField(form,'Forma de pagamento','forma','select','',true);
+    for (const choice of ['', 'Pix','Boleto','Transferência','Cartão','Dinheiro','Outro']) addOption(method,choice,choice || 'Selecione');
+  } else {
+    costTypeSelect(form,item.natureza_financeira);
+    investmentField(form,'Competência','data_competencia','date',item.competencia || today(),true);
+  }
+  const back = el('button','Voltar');
+  back.type = 'button';
+  back.onclick = () => dialog.close();
+  const save = el('button',payment ? 'Confirmar pagamento' : 'Salvar classificação');
+  const status = el('p');
+  status.className = 'editmsg price-note';
+  status.setAttribute('role','alert');
+  form.append(status,back,save);
+  dialog.append(el('h2',payment ? 'Registrar pagamento' : 'Classificar custo'),el('p',item.descricao),form);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  let pending = null;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const data = Object.fromEntries(new FormData(form));
+    if (payment) pending ??= {p_id:item.id,p_valor:data.valor,p_data:data.data,p_forma:data.forma,p_operacao:crypto.randomUUID()};
+    save.disabled = back.disabled = true;
+    status.textContent = '';
+    try {
+      const result = payment ? await db.rpc('ninho_pagar_custo_empresa',pending) : await db.from('despesas')
+        .update(data).eq('id',item.id).select('id').single();
+      if (result.error) throw Object.assign(new Error(result.error.message),{code:result.error.code});
+      dialog.close();
+      await refresh(payment ? 'Pagamento registrado.' : 'Classificação atualizada.');
+    } catch (error) {
+      if (payment && (!error.code || /^PGRST00/.test(error.code))) {
+        status.textContent = 'Não foi possível confirmar. Use o mesmo botão para conferir a operação.';
+        for (const field of form.querySelectorAll('input,select')) field.disabled = true;
+      } else {
+        status.textContent = error.message;
+        pending = null;
+      }
+      save.disabled = back.disabled = false;
+    }
+  };
+}
+
+function companyCostsPanel() {
+  const section = el('section');
+  section.id = 'custos-empresa';
+  section.className = 'company-costs';
+  const monthForm = el('form');
+  monthForm.className = 'company-month';
+  const month = investmentField(monthForm,'Competência dos custos','mes','month',financeMonth,true);
+  monthForm.append(el('button','Filtrar mês'));
+  const result = el('div');
+  result.setAttribute('aria-live','polite');
+  let page = 0;
+  let sequence = 0;
+  const load = async (feedback = '') => {
+    const id = ++sequence;
+    result.textContent = 'Carregando custos…';
+    const response = await db.rpc('ninho_listar_custos_empresa',{p_mes:month.value+'-01',p_pagina:page});
+    if (!section.isConnected || id !== sequence) return;
+    result.replaceChildren();
+    if (response.error || !response.data) {
+      result.textContent = response.error?.code === 'PGRST202'
+        ? 'Aplique a atualização de custos da empresa no Supabase.' : response.error?.message || 'Não foi possível carregar os custos.';
+      return;
+    }
+    if (feedback) result.append(el('p',feedback));
+    const {registros,sem_classificacao} = response.data;
+    if (!registros.length && page>0) {
+      page--;
+      await load(feedback);
+      return;
+    }
+    if (sem_classificacao) result.append(el('p','Há custos sem classificação ou data. Revise-os para completar o ponto de equilíbrio.'));
+    if (!registros.length) {
+      result.append(el('p','Nenhum custo registrado nesta competência.'));
+      return;
+    }
+    const table = investmentTable(['Custo','Classificação','Competência','Vencimento','Valor','Pago','Ações']);
+    for (const item of registros.slice(0,20)) {
+      const row = el('tr');
+      row.append(...[item.descricao+' · '+item.categoria,costTypes[item.natureza_financeira] || 'Sem classificação',
+        investmentDate(item.competencia),investmentDate(item.vencimento),money(item.valor),money(item.valor_pago)]
+        .map(text=>el('td',text)));
+      const actions = el('td');
+      const classify = el('button','Classificar');
+      classify.onclick = () => costActionDialog(item,false,load);
+      actions.append(classify);
+      if (item.natureza_financeira!=='depreciacao' && Number(item.valor)>Number(item.valor_pago)) {
+        const pay = el('button','Registrar pagamento');
+        pay.onclick = () => costActionDialog(item,true,load);
+        actions.append(pay);
+      }
+      row.append(actions);
+      table.body.append(row);
+    }
+    result.append(table.wrapper);
+    if (page>0 || registros.length>20) {
+      const previous = el('button','Anterior');
+      previous.disabled = page===0;
+      previous.onclick = ()=>{ page--; load(); };
+      const next = el('button','Próxima');
+      next.disabled = registros.length<=20;
+      next.onclick = ()=>{ page++; load(); };
+      result.append(previous,el('span','Página '+(page+1)),next);
+    }
+  };
+  monthForm.onsubmit = event => {
+    event.preventDefault();
+    page = 0;
+    load();
+  };
+  section.append(el('h3','Custos reais da empresa'),costRegistration(async savedMonth=>{
+    month.value = savedMonth;
+    page = 0;
+    await load('Custo registrado.');
+  }),monthForm,result,newInvestmentForm('configuracoes'));
+  return {section,load};
+}
+
 function simulator(view) {
   if (profile.perfil !== 'administrador') return;
 
@@ -2703,7 +3052,7 @@ function rearingFeedPlanner() {
   return panel;
 }
 
-const companyFields={nome:'Nome fantasia',razao_social:'Razão social',cnpj:'CNPJ',inscricao_estadual:'Inscrição estadual',endereco:'Endereço',cidade:'Cidade',uf:'UF',cep:'CEP',telefone:'Telefone / WhatsApp',email:'E-mail',site:'Site',responsavel:'Responsável',registro_sanitario:'Registro sanitário',slogan:'Slogan'};
+const companyFields={nome:'Nome exibido no ERP',nome_fantasia:'Nome fantasia',razao_social:'Razão social',cnpj:'CNPJ',inscricao_estadual:'Inscrição estadual',endereco:'Endereço',numero:'Número',bairro:'Bairro',complemento:'Complemento',cidade:'Cidade',uf:'UF',cep:'CEP',telefone:'Telefone / WhatsApp',email:'E-mail',site:'Site',responsavel:'Responsável',municipio_operacao:'Município da operação',regime_tributario:'Regime tributário',cnae_principal:'CNAE principal',responsavel_financeiro:'Responsável financeiro',email_financeiro:'E-mail financeiro',telefone_financeiro:'Telefone financeiro',registro_sanitario:'Registro sanitário',slogan:'Slogan'};
 let company={};
 async function loadCompany(){const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(!r.error&&r.data){company=r.data;document.querySelector('header h1').textContent=(company.nome||'Ninho dos Quatro')+' | Cloud';document.title=(company.nome||'Ninho dos Quatro')+' ERP';if(company.logo&&/^data:image\/(png|jpeg|webp);base64,/.test(company.logo))document.querySelector('header img').src=company.logo;else document.querySelector('header img').src='logo.png';}}
 const orderFields = ['produto_id', 'quantidade', 'preco_unitario', 'data_entrega', 'desconto_motivo'];
@@ -2855,7 +3204,7 @@ async function editRecord(key, row) {
   dialog.onclose = () => dialog.remove();
   dialog.showModal();
 }
-async function settings(v){if(profile.perfil!=='administrador')return;const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(r.error){v.append(el('p','Execute primeiro a migração SQL 3.1 no Supabase. '+r.error.message));return}const f=el('form');f.className='grid';let logo=r.data?.logo||null;for(const [k,label] of Object.entries(companyFields)){const l=el('label',label),i=el('input');i.name=k;i.value=r.data?.[k]||'';if(k==='nome')i.required=true;l.append(i);f.append(l)}const l=el('label','Logomarca (PNG, JPG ou WebP, até 1 MB)'),file=el('input'),preview=el('img');preview.className='logoPreview';preview.src=logo||'logo.png';file.type='file';file.accept='image/png,image/jpeg,image/webp';l.append(file,preview);f.append(l);file.onchange=()=>{const x=file.files[0];if(!x)return;if(x.size>1048576||!['image/png','image/jpeg','image/webp'].includes(x.type)){msg('Imagem inválida ou maior que 1 MB.');file.value='';return}const reader=new FileReader();reader.onload=()=>{logo=reader.result;preview.src=logo};reader.readAsDataURL(x)};const reset=el('button','Restaurar logo original');reset.type='button';reset.onclick=()=>{logo=null;preview.src='logo.png';file.value=''};f.append(reset,el('button','Salvar dados da empresa'));f.onsubmit=async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));const res=await db.from('empresa_config').upsert({id:1,...data,logo}).select('id').single();if(res.error)return msg(res.error.message);await loadCompany();msg('Configurações salvas na nuvem.');};v.append(el('p','Dados compartilhados entre os usuários. Somente administradores podem alterar.'),f,el('h2','Correção de cadastros'));for(const key of ['galpoes','lotes','clientes','produtos','funcionarios']){const b=el('button','Editar '+defs[key][0]);b.onclick=()=>show(key);v.append(b)}}
+async function settings(v){if(profile.perfil!=='administrador')return;const r=await db.from('empresa_config').select('*').eq('id',1).maybeSingle();if(r.error){v.append(el('p','Execute primeiro a migração SQL 3.1 no Supabase. '+r.error.message));return}const f=el('form');f.className='grid';let logo=r.data?.logo||null;for(const [k,label] of Object.entries(companyFields)){const l=el('label',label),i=el('input');i.name=k;i.value=r.data?.[k]||'';if(k==='nome')i.required=true;l.append(i);f.append(l)}const l=el('label','Logomarca (PNG, JPG ou WebP, até 1 MB)'),file=el('input'),preview=el('img');preview.className='logoPreview';preview.src=logo||'logo.png';file.type='file';file.accept='image/png,image/jpeg,image/webp';l.append(file,preview);f.append(l);file.onchange=()=>{const x=file.files[0];if(!x)return;if(x.size>1048576||!['image/png','image/jpeg','image/webp'].includes(x.type)){msg('Imagem inválida ou maior que 1 MB.');file.value='';return}const reader=new FileReader();reader.onload=()=>{logo=reader.result;preview.src=logo};reader.readAsDataURL(x)};const reset=el('button','Restaurar logo original');reset.type='button';reset.onclick=()=>{logo=null;preview.src='logo.png';file.value=''};f.append(reset,el('button','Salvar dados da empresa'));f.onsubmit=async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));const res=await db.from('empresa_config').upsert({id:1,...data,logo}).select('id').single();if(res.error)return msg(res.error.message);await loadCompany();msg('Configurações salvas na nuvem.');};const costs=companyCostsPanel();v.append(el('h3','Dados da empresa'),f,costs.section,el('h3','Correção de cadastros'));await costs.load();for(const key of ['galpoes','lotes','clientes','produtos','funcionarios']){const b=el('button','Editar '+defs[key][0]);b.onclick=()=>show(key);v.append(b)}}
 function syncAccountChange(event, session) {
   if (!['SIGNED_IN', 'SIGNED_OUT', 'TOKEN_REFRESHED'].includes(event)
       || !user || sessionReloading || session?.user.id === user.id) return;

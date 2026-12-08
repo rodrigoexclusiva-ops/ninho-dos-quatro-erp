@@ -994,7 +994,7 @@ function simulator(view) {
     const metas = [30000, 60000, 100000, 150000, 200000, 300000, 400000, 500000, 750000, 1000000];
 
     results.replaceChildren();
-    for (const [label, value] of [
+    for (const [label, value, metaAtingida] of [
       ['Ovos vendidos por dia', Math.round(ovos / 30)],
       ['Ovos vendidos por semana', Math.round(ovos / 30 * 7)],
       ['Ovos vendidos por mês', Math.round(ovos)],
@@ -1008,12 +1008,17 @@ function simulator(view) {
       ['Margem líquida estimada', receita ? (lucro / receita * 100).toFixed(1) + '%' : '—'],
       ['Comissões estimadas', money(receita * p.comissao_pct / 100)],
       ['Lucro anualizado', money(lucro * 12)],
-      ...metas.map(meta => ['Distância da meta ' + money(meta), money(Math.max(0, meta - lucro))]),
+      ...metas.map(meta => {
+        const metaAtingida = Math.round(lucro * 100) >= meta * 100;
+        const status = metaAtingida ? 'Meta atingida' : 'Faltam ' + money(meta - lucro);
+        return ['Meta de ' + money(meta), status, metaAtingida];
+      }),
       ['Capital de giro estimado', money(custos * p.capital_giro_dias / 30)],
       ['Retorno simples', lucro > 0 ? (p.investimento / lucro).toFixed(1) + ' meses' : 'Sem retorno positivo']
     ]) {
       const metric = el('div', label);
       metric.className = 'metric';
+      if (metaAtingida) metric.classList.add('meta-atingida');
       metric.append(el('h3', String(value)));
       results.append(metric);
     }

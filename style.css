@@ -5,3 +5,10 @@ dialog{border:1px solid #b99a50;border-radius:14px;padding:24px;width:min(850px,
 [hidden] { display: none !important; }
 button:disabled { opacity: .55; cursor: not-allowed; }
 .price-note { grid-column: 1 / -1; margin: 0; }
+
+.metric.meta-atingida {
+  background-color: #e6f5e9;
+  border: 1px solid #79b68e;
+  border-left: 4px solid #22834a;
+  color: #164b2c;
+}

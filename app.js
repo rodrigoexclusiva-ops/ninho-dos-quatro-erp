@@ -303,6 +303,87 @@ const reversibleModules = new Set([
   'mortalidade', 'racao', 'despesas', 'investimentos'
 ]);
 
+const testDataModules = new Set([
+  ...reversibleModules, 'clientes', 'produtos', 'galpoes', 'lotes', 'funcionarios'
+]);
+
+async function testDataDialog(key, id) {
+  const lookup = await db.rpc('ninho_previa_teste', { p_modulo: key, p_id: id });
+  if (selectedModule !== key) return;
+  if (lookup.error) {
+    msg(lookup.error.code === 'PGRST202' ? 'Instale a atualização de dados de teste no Supabase.' : lookup.error.message);
+    return;
+  }
+  const { marcado, versao, efeitos } = lookup.data;
+  const code = (marcado ? 'APAGAR ' : 'TESTE ') + id;
+  const dialog = el('dialog');
+  const form = el('form');
+  const label = el('label', 'Digite ' + code + ' para confirmar');
+  const input = el('input');
+  input.required = true;
+  input.autocomplete = 'off';
+  label.append(input);
+  const confirmation = el('label');
+  confirmation.className = 'reversal-confirmation';
+  const check = el('input');
+  check.type = 'checkbox';
+  check.required = true;
+  confirmation.append(check, 'Confirmei que este registro e os vínculos que serão apagados são inteiramente fictícios.');
+  const close = el('button', 'Voltar');
+  close.type = 'button';
+  close.onclick = () => dialog.close();
+  const submit = el('button', marcado ? 'Apagar definitivamente' : 'Marcar como teste');
+  const error = el('p');
+  error.className = 'editmsg';
+  error.setAttribute('role', 'alert');
+  form.append(confirmation, label, error, close, submit);
+  dialog.append(el('h2', (marcado ? 'Apagar teste nº ' : 'Marcar como teste nº ') + id),
+    el('p', marcado ? 'A exclusão é permanente. O registro e seus eventos individuais serão removidos do ERP.'
+      : 'Use esta opção somente para registros fictícios. Para um lançamento real, use Cancelar lançamento.'));
+  if (efeitos) {
+    const impact = el('ul');
+    const count = n => Number(n).toLocaleString('pt-BR');
+    if (efeitos.caipira) impact.append(el('li', 'Estoque Caipira · ajuste de ' + count(efeitos.caipira) + ' ovos'));
+    if (efeitos.cage_free) impact.append(el('li', 'Estoque Reserva Cage Free · ajuste de ' + count(efeitos.cage_free) + ' ovos'));
+    if (efeitos.aves) impact.append(el('li', 'Plantel · ajuste de ' + count(efeitos.aves) + ' aves'));
+    if (efeitos.recebimentos) impact.append(el('li', count(efeitos.recebimentos) + ' recebimentos vinculados'));
+    if (efeitos.comissao) impact.append(el('li', 'Comissão de ' + money(efeitos.comissao)));
+    if (efeitos.recebido) impact.append(el('li', 'Recebimentos confirmados de ' + money(efeitos.recebido)));
+    if (efeitos.pago) impact.append(el('li', 'Pagamentos registrados de ' + money(efeitos.pago)));
+    if (impact.childElementCount) dialog.append(impact);
+  }
+  dialog.append(form);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    if (input.value.trim() !== code || !check.checked) {
+      error.textContent = 'Confira o código e marque a confirmação.';
+      return;
+    }
+    submit.disabled = close.disabled = true;
+    try {
+      const {error: failure} = await db.rpc(marcado ? 'ninho_apagar_teste' : 'ninho_marcar_teste', {
+        p_modulo: key, p_id: id, p_versao: versao, p_confirmacao: code
+      });
+      if (failure) throw new Error(failure.message);
+      dialog.close();
+      if (selectedModule !== key) return;
+      if (marcado) {
+        await show(key);
+        if (selectedModule === key) msg('Dados fictícios apagados.');
+      } else {
+        await testDataDialog(key, id);
+      }
+    } catch (failure) {
+      error.textContent = failure.message;
+      submit.disabled = close.disabled = false;
+    }
+  };
+}
+
 async function launchReversal(key, row) {
   const lookup = await db.rpc('ninho_previa_estorno', { p_modulo: key, p_id: row.id });
   if (selectedModule !== key) return;
@@ -386,8 +467,14 @@ function reversalHistory(key) {
     } else if (!data.length) {
       list.textContent = 'Nenhum lançamento cancelado por este procedimento.';
     } else {
-      list.replaceChildren(...data.map(row => el('p', 'Nº ' + row.registro_id + ' · Cancelado · '
-        + new Date(row.registrado_em).toLocaleString('pt-BR') + ' · ' + row.motivo)));
+      list.replaceChildren(...data.map(row => {
+        const item = el('p', 'Nº ' + row.registro_id + ' · Cancelado · '
+          + new Date(row.registrado_em).toLocaleString('pt-BR') + ' · ' + row.motivo);
+        const button = el('button', 'Dados de teste');
+        button.onclick = () => testDataDialog(key, row.registro_id);
+        item.append(button);
+        return item;
+      }));
     }
   });
   return panel;
@@ -440,6 +527,7 @@ function rowActions(key, row, container) {
     }
   }
   if (!admin) return;
+  if (testDataModules.has(key)) add('Dados de teste', () => testDataDialog(key, row.id));
   if (key === 'vendas' && row.status === 'aprovado') {
     add('Registrar entrega', async () => {
       if (confirm('Confirmar a entrega desta venda?')) {

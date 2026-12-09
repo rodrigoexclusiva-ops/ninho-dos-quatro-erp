@@ -1803,21 +1803,34 @@ const feedPhases = {
 
 const recipeNumber = new Intl.NumberFormat('pt-BR',{maximumFractionDigits:3});
 
-function batchIngredients(ingredients, kg) {
-  const totalGrams = BigInt(Math.round(kg*1000));
-  const base = 100000n;
-  const portions = ingredients.map((item,index) => {
-    const raw = totalGrams * BigInt(Math.round(Number(item.percentual)*1000));
-    return {index, grams:raw/base, remainder:raw%base};
+function distributeUnits(total, weights) {
+  const base = weights.reduce((sum,weight)=>sum+weight,0n);
+  const portions = weights.map((weight,index)=>{
+    const raw = total*weight;
+    return {index,units:raw/base,remainder:raw%base};
   });
-  let leftover = totalGrams - portions.reduce((sum,item)=>sum+item.grams,0n);
-  const priority = [...portions].sort((a,b)=>Number(b.remainder-a.remainder) || a.index-b.index);
-  for (const item of priority) {
+  let leftover = total - portions.reduce((sum,item)=>sum+item.units,0n);
+  for (const item of [...portions].sort((a,b)=>Number(b.remainder-a.remainder) || a.index-b.index)) {
     if (!leftover) break;
-    item.grams++;
+    item.units++;
     leftover--;
   }
-  return portions.map(item=>Number(item.grams)/1000);
+  return portions.map(item=>Number(item.units));
+}
+
+function batchIngredients(ingredients, kg) {
+  return distributeUnits(BigInt(Math.round(kg*1000)),
+    ingredients.map(item=>BigInt(Math.round(Number(item.percentual)*1000)))).map(grams=>grams/1000);
+}
+
+function recipeAmounts(values, unit, kg) {
+  if (values.some(n=>!Number.isFinite(n) || n<=0 || Math.round(n*1000)/1000!==n)) return null;
+  const total = values.reduce((sum,n)=>sum+Math.round(n*1000),0);
+  if (unit==='percentual') return total===100000 ? values : null;
+  if (!(kg>0 && kg<=999999999.999) || total!==Math.round(kg*1000)) return null;
+  const percentages = distributeUnits(100000n,values.map(n=>BigInt(Math.round(n*1000)))).map(n=>n/1000);
+  const reproduced = batchIngredients(percentages.map(percentual=>({percentual})),kg);
+  return percentages.every(n=>n>0) && reproduced.every((n,i)=>n===values[i]) ? percentages : null;
 }
 
 function recipeCalculator(recipe) {
@@ -1854,7 +1867,7 @@ function recipeCalculator(recipe) {
   return section;
 }
 
-function recipeEditor(recipe, refresh) {
+function recipeEditor(recipe, refresh, stock = []) {
   const dialog = el('dialog');
   const form = el('form');
   form.className = 'recipe-form';
@@ -1870,24 +1883,43 @@ function recipeEditor(recipe, refresh) {
   batch.max = '999999999.999';
   batch.step = '0.001';
   investmentField(main,'Observações','observacao','text',recipe?.observacao || '').maxLength = 500;
+  const unit = investmentField(main,'Informar cada ingrediente em','unidade','select');
+  addOption(unit,'percentual','Percentual (%)');
+  addOption(unit,'kg','Quilos no lote padrão (kg)');
   const ingredients = el('div');
   ingredients.className = 'recipe-ingredients';
+  const ingredientList = el('datalist');
+  ingredientList.id = 'ingredientes-da-receita';
+  for (const item of stock) addOption(ingredientList,item.nome,item.nome);
+  let previousUnit = unit.value;
   const add = el('button','Adicionar ingrediente');
   add.type = 'button';
   const feedback = el('p');
   feedback.setAttribute('role','status');
+  const numberFields = () => [...ingredients.querySelectorAll('input[type=number]')];
   const update = () => {
-    const fields = [...ingredients.querySelectorAll('input[type=number]')];
-    const total = fields.reduce((sum,field)=>sum+Math.round((field.valueAsNumber || 0)*1000),0);
-    feedback.textContent = 'Total dos ingredientes · '+recipeNumber.format(total/1000)+'% de 100%';
-    feedback.classList.toggle('negative',total!==100000);
+    const fields = numberFields();
+    const useKg = unit.value==='kg';
+    const total = fields.reduce((sum,field)=>sum+Math.round((field.valueAsNumber || 0)*1000),0)/1000;
+    const target = useKg ? (batch.valueAsNumber || 0) : 100;
+    const valid = recipeAmounts(fields.map(field=>field.valueAsNumber),unit.value,batch.valueAsNumber);
+    feedback.textContent = useKg ? 'Ingredientes: '+kilos(total)+' de '+kilos(target) :
+      'Ingredientes: '+recipeNumber.format(total)+'% de 100%';
+    if (valid && batch.validity.valid) feedback.textContent += ' · Lote padrão de '+kilos(batch.valueAsNumber)+'.';
+    feedback.classList.toggle('negative',!valid);
     add.disabled = fields.length >= 100;
+    for (const field of fields) {
+      field.parentElement.firstChild.textContent = useKg ? 'Quantidade no lote (kg)' : 'Participação (%)';
+      field.max = useKg ? batch.max : '100';
+    }
   };
   const appendIngredient = (item = {}) => {
     const row = el('div');
     row.className = 'recipe-ingredient';
-    investmentField(row,'Ingrediente','ingrediente','text',item.nome || '',true).maxLength = 120;
-    const amount = investmentField(row,'Participação (%)','percentual','number',item.percentual || '',true);
+    const ingredient = investmentField(row,'Ingrediente','ingrediente','text',item.nome || '',true);
+    ingredient.maxLength = 120;
+    ingredient.setAttribute('list',ingredientList.id);
+    const amount = investmentField(row,'Participação (%)','quantidade_composicao','number',item.percentual || '',true);
     amount.min = '0.001';
     amount.max = '100';
     amount.step = '0.001';
@@ -1905,6 +1937,31 @@ function recipeEditor(recipe, refresh) {
     return row.querySelector('input');
   };
   add.onclick = () => appendIngredient().focus();
+  batch.addEventListener('input',update);
+  unit.onchange = () => {
+    const fields = numberFields();
+    if (fields.every(field=>!field.value)) {
+      previousUnit = unit.value;
+      update();
+      return;
+    }
+    const percentages = recipeAmounts(fields.map(field=>field.valueAsNumber),previousUnit,batch.valueAsNumber);
+    if (!percentages || !batch.validity.valid) {
+      unit.value = previousUnit;
+      feedback.textContent = 'Complete a soma dos ingredientes e o peso do lote para trocar a unidade.';
+      return;
+    }
+    const amounts = unit.value==='kg' ? batchIngredients(percentages.map(percentual=>({percentual})),batch.valueAsNumber)
+      : percentages;
+    if (amounts.some(n=>n===0)) {
+      unit.value = previousUnit;
+      feedback.textContent = 'O peso deste lote é pequeno demais para converter todos os ingredientes em gramas.';
+      return;
+    }
+    fields.forEach((field,index)=>{field.value=amounts[index];});
+    previousUnit = unit.value;
+    update();
+  };
   for (const item of recipe?.ingredientes || [{},{}]) appendIngredient(item);
 
   const back = el('button','Voltar');
@@ -1914,7 +1971,7 @@ function recipeEditor(recipe, refresh) {
   const error = el('p');
   error.className = 'editmsg';
   error.setAttribute('role','alert');
-  form.append(main,el('h3','Ingredientes'),ingredients,feedback,add,error,back,save);
+  form.append(main,el('h3','Ingredientes e quantidades'),ingredientList,ingredients,feedback,add,error,back,save);
   dialog.append(el('h2',recipe ? 'Editar receita' : 'Nova receita de ração'),form);
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);
@@ -1926,14 +1983,15 @@ function recipeEditor(recipe, refresh) {
     if (save.disabled) return;
     if (!pending) {
       const data = new FormData(form);
-      const itens = data.getAll('ingrediente').map((nome,index)=>({
-        nome:nome.trim(),percentual:Number(data.getAll('percentual')[index])
-      }));
-      const total = itens.reduce((sum,item)=>sum+Math.round(item.percentual*1000),0);
-      if (itens.some(item=>!item.nome) || total!==100000) {
-        error.textContent = 'Preencha os ingredientes e ajuste a soma para 100%.';
+      const names = data.getAll('ingrediente').map(name=>name.trim());
+      const percentages = recipeAmounts(numberFields().map(field=>field.valueAsNumber),unit.value,batch.valueAsNumber);
+      if (names.some(name=>!name) || !percentages) {
+        error.textContent = unit.value==='kg'
+          ? 'Informe os ingredientes e confira se a soma é igual ao peso do lote. As quantidades precisam ser representáveis com até três casas no percentual.'
+          : 'Preencha os ingredientes e ajuste a soma para 100%.';
         return;
       }
+      const itens = names.map((nome,index)=>({nome,percentual:percentages[index]}));
       pending = {p_id:recipe?.formulacao_id || null,p_versao:recipe?.versao || null,
         p_nome:data.get('nome').trim(),p_fase:data.get('fase'),p_lote_kg:data.get('lote_kg'),
         p_ingredientes:itens,p_observacao:data.get('observacao') || null,p_operacao:crypto.randomUUID()};
@@ -1982,18 +2040,21 @@ async function showRecipeVersions(recipe) {
 }
 
 async function feedRecipes(content, isCurrent, refresh) {
-  const result = await db.rpc('ninho_listar_formulacoes',{p_id:null});
+  const [result, ingredients] = await Promise.all([
+    db.rpc('ninho_listar_formulacoes',{p_id:null}),db.rpc('ninho_dados_ingredientes_fabrica')
+  ]);
   if (!isCurrent()) return;
+  const stock = ingredients.data?.estoque ?? [];
   content.replaceChildren(el('h3','Formulações'));
   if (result.error) {
     content.append(el('p',result.error.code === 'PGRST202'
-      ? 'Aplique a atualização de formulações no Supabase.' : result.error.message));
+      ? 'Execute Instalar_Fabrica_Racao.sql no Supabase para cadastrar formulações.' : result.error.message));
     return;
   }
   const toolbar = el('div');
   toolbar.className = 'recipe-toolbar';
   const newRecipe = el('button','Nova receita');
-  newRecipe.onclick = () => recipeEditor(null,refresh);
+  newRecipe.onclick = () => recipeEditor(null,refresh,stock);
   const filter = investmentField(toolbar,'Filtrar por fase','fase','select');
   addOption(filter,'','Todas as fases');
   for (const [value,label] of Object.entries(feedPhases)) addOption(filter,value,label);
@@ -2010,7 +2071,7 @@ async function feedRecipes(content, isCurrent, refresh) {
       const detail = el('details');
       detail.className = 'investment-box';
       const edit = el('button','Editar receita');
-      edit.onclick = () => recipeEditor(recipe,refresh);
+      edit.onclick = () => recipeEditor(recipe,refresh,stock);
       const versions = el('button','Ver versões');
       versions.onclick = () => showRecipeVersions(recipe);
       detail.append(el('summary',recipe.nome +' · '+feedPhases[recipe.fase] +' · Versão '+recipe.versao),
@@ -2402,9 +2463,22 @@ async function ingredientsView(content,isCurrent) {
   const body = el('section');
   content.replaceChildren(el('h3','Estoque e custo dos ingredientes'),body);
   const refresh = async () => {
-    const data = await operationRpc('ninho_dados_ingredientes_fabrica');
+    const response = await db.rpc('ninho_dados_ingredientes_fabrica');
+    if (response.error || !response.data) throw new Error(response.error?.code==='PGRST202'
+      ? 'Execute Instalar_Fabrica_Racao.sql no Supabase para liberar o estoque de ingredientes.'
+      : response.error?.message || 'Não foi possível consultar os ingredientes.');
     if (!isCurrent()) return;
+    const data = response.data;
     body.replaceChildren();
+    const catalog = el('form');
+    catalog.className = 'grid';
+    const catalogName = operationInput(catalog,'Nome do ingrediente','nome','text','',true);
+    catalogName.maxLength = 120;
+    operationForm(catalog,'Cadastrar ingrediente',async values=>{
+      await operationRpc('ninho_cadastrar_ingrediente_fabrica',{p_nome:values.nome});
+      await refresh();
+      msg('Ingrediente disponível para receitas e entradas.');
+    });
     const form = el('form');
     form.className = 'grid';
     const name = operationInput(form,'Ingrediente','nome','text','',true);
@@ -2427,17 +2501,36 @@ async function ingredientsView(content,isCurrent) {
       await refresh();
       msg('Entrada do ingrediente registrada.');
     });
-    body.append(form,el('h3','Saldo e custo médio'));
+    body.append(el('h3','Cadastro de ingredientes'),catalog,el('h3','Entrada de estoque'),form,
+      el('h3','Saldo e custo médio'));
     operationTable(body,['Ingrediente','Saldo','Custo médio por kg','Valor em estoque'],data.estoque.map(item=>[
       item.nome,kilos(item.saldo_kg),item.custo_kg==null ? '—' : money(item.custo_kg),money(item.custo_saldo)
     ]));
-    body.append(el('h3','Últimos movimentos de ingredientes'));
-    operationTable(body,['Data','Ingrediente','Movimentação','Quantidade','Valor','Referência'],data.movimentos.map(item=>[
-      investmentDate(item.data),item.nome,
-      ({entrada:'Entrada',fabricacao:'Consumo na fabricação',devolucao:'Devolução ao estoque'})[item.tipo],
-      kilos(item.quantidade_kg),money(item.custo),
-      [item.referencia,item.producao_racao_id ? 'Fabricação nº '+item.producao_racao_id : ''].filter(Boolean).join(' · ')
-    ]));
+    const filters = el('div');
+    filters.className = 'recipe-toolbar';
+    const byIngredient = operationInput(filters,'Ingrediente','ingrediente','select');
+    addOption(byIngredient,'','Todos os ingredientes');
+    for (const item of data.estoque) addOption(byIngredient,item.nome,item.nome);
+    const byBatch = operationInput(filters,'Fabricação','fabricacao','select');
+    addOption(byBatch,'','Todas as movimentações');
+    for (const id of new Set(data.movimentos.map(item=>item.producao_racao_id).filter(id=>id!=null))) {
+      addOption(byBatch,id,'Fabricação nº '+id);
+    }
+    const history = el('div');
+    const renderHistory = () => {
+      history.replaceChildren();
+      const rows = data.movimentos.filter(item=>(!byIngredient.value || item.nome===byIngredient.value)
+        && (!byBatch.value || String(item.producao_racao_id)===byBatch.value));
+      operationTable(history,['Data','Ingrediente','Movimentação','Quantidade','Valor','Referência'],rows.map(item=>[
+        investmentDate(item.data),item.nome,
+        ({entrada:'Entrada',fabricacao:'Consumo na fabricação',devolucao:'Devolução ao estoque'})[item.tipo],
+        (item.tipo==='fabricacao' ? '−' : '+')+kilos(item.quantidade_kg),money(item.custo),
+        [item.referencia,item.producao_racao_id ? 'Fabricação nº '+item.producao_racao_id : ''].filter(Boolean).join(' · ')
+      ]));
+    };
+    byIngredient.onchange = byBatch.onchange = renderHistory;
+    body.append(el('h3','Movimentações por fabricação'),el('p','Filtros dos últimos 50 movimentos registrados.'),filters,history);
+    renderHistory();
   };
   try { await refresh(); } catch (error) { if (isCurrent()) body.textContent = error.message; }
 }
@@ -2453,8 +2546,11 @@ function recipeProductionFields(form,amount,manualPrice,data,updateManualTotal) 
   const estimate = el('p');
   estimate.className = 'note price-note';
   estimate.setAttribute('role','status');
-  form.append(estimate);
+  const preview = el('div');
+  preview.className = 'price-note';
+  form.append(estimate,preview);
   const calculate = () => {
+    preview.replaceChildren();
     const recipe = data.receitas.find(row=>String(row.id)===choice.value);
     manualPrice.disabled = Boolean(recipe);
     updateManualTotal();
@@ -2470,12 +2566,16 @@ function recipeProductionFields(form,amount,manualPrice,data,updateManualTotal) 
     const weights = batchIngredients(recipe.ingredientes,kg);
     let total = 0;
     const missing = [];
-    recipe.ingredientes.forEach((item,index)=>{
-      if (weights[index]===0) return;
+    const rows = recipe.ingredientes.map((item,index)=>{
+      const needed = weights[index];
       const current = data.estoque.find(row=>row.nome.toLowerCase()===item.nome.toLowerCase());
-      if (!current || Number(current.saldo_kg)<weights[index]) missing.push(item.nome+' ('+kilos(weights[index])+')');
-      else total += weights[index]*Number(current.custo_kg);
+      const balance = Number(current?.saldo_kg ?? 0);
+      const shortage = Math.max(0,Math.round((needed-balance)*1000)/1000);
+      if (shortage>0) missing.push(item.nome+' ('+kilos(shortage)+')');
+      else total += needed*Number(current?.custo_kg ?? 0);
+      return [item.nome,kilos(needed),kilos(balance),shortage ? kilos(shortage) : '—'];
     });
+    operationTable(preview,['Ingrediente','Baixa prevista','Saldo atual','Falta'],rows);
     estimate.textContent = missing.length
       ? 'Estoque insuficiente para '+missing.join(', ')+'.'
       : 'Custo estimado do lote · '+money(total+(extra.valueAsNumber || 0));
@@ -2520,6 +2620,23 @@ function feedFactoryForm(type, feeds, clients, refresh, ingredientData) {
     const customers = investmentField(form,'Cliente','cliente','select','',true);
     addOption(customers,'','Selecione um cliente');
     for (const item of clients) addOption(customers,item.id,item.nome);
+    salePaymentField(form,'forma','Forma de pagamento',null,true);
+    const payment = investmentField(form,'Situação do pagamento','situacao_pagamento','select');
+    addOption(payment,'pendente','A receber');
+    addOption(payment,'recebido','Recebido');
+    const due = investmentField(form,'Vencimento','vencimento','date');
+    const received = investmentField(form,'Data do recebimento','recebido_em','date',today());
+    received.max = today();
+    const syncPayment = () => {
+      const paid = payment.value==='recebido';
+      due.parentElement.hidden = due.disabled = paid;
+      received.parentElement.hidden = received.disabled = !paid;
+      received.required = paid;
+      received.min = date.value;
+      due.min = date.value;
+    };
+    payment.onchange = date.onchange = syncPayment;
+    syncPayment();
   }
   if (type === 'consumo') {
     const destination = investmentField(form,'Destino do consumo','destino','text','',true);
@@ -2555,7 +2672,11 @@ function feedFactoryForm(type, feeds, clients, refresh, ingredientData) {
     if (save.disabled) return;
     const data = Object.fromEntries(new FormData(form));
     if (!pending) {
-      pending = data.receita
+      pending = type==='venda' ? {procedure:'ninho_vender_racao',args:{
+        p_racao:data.racao,p_data:data.data,p_kg:data.kg,p_preco:data.valor_kg,p_cliente:data.cliente,
+        p_forma:data.forma,p_vencimento:data.vencimento||null,p_recebido_em:data.recebido_em||null,
+        p_obs:data.observacao||null,p_chave:crypto.randomUUID()
+      }} : data.receita
         ? {procedure:'ninho_fabricar_com_receita',args:{
             p_racao:data.racao,p_versao:data.receita,p_data:data.data,p_kg:data.kg,
             p_extra:data.extra||'0',p_obs:data.observacao||null,p_chave:crypto.randomUUID()}}
@@ -2691,24 +2812,66 @@ async function feedFactory(view, version) {
     if (version !== loadVersion || current !== sequence) return;
     content.replaceChildren(el('h3',factoryModes[mode].label));
     if (ingredients?.error && ingredients.error.code!=='PGRST202') content.append(el('p',ingredients.error.message));
-    if (racoes.length) content.append(feedFactoryForm(mode,racoes,clients,load,ingredients?.data));
+    if (racoes.length) {
+      content.append(el('h3',mode==='producao' ? 'Registrar fabricação' : mode==='venda' ? 'Registrar venda de ração' : 'Registrar consumo'),
+        feedFactoryForm(mode,racoes,clients,load,ingredients?.data));
+    } else {
+      content.append(el('p','Cadastre o tipo de ração acima para abrir o formulário de '+factoryModes[mode].label.toLowerCase()+'.'));
+    }
     if (!registros.length) {
       content.append(el('p','Nenhum lançamento nesta área.'));
     } else {
       const table = investmentTable(['Data','Ração','Quantidade',...(
-        mode === 'venda' ? ['Cliente','Total da venda'] : mode === 'consumo' ? ['Destino'] : ['Formulação','Custo total']),
+        mode === 'venda' ? ['Cliente','Preço/kg','Total da venda','Forma de pagamento','Recebimento'] :
+          mode === 'consumo' ? ['Destino'] : ['Lote da fábrica','Formulação','Custo total']),
         'Observação','Situação','Ações']);
       for (const item of registros.slice(0,20)) {
         const row = el('tr');
         const cells = [investmentDate(item.data),item.racao,kilos(item.quantidade_kg)];
-        if (mode === 'venda') cells.push(item.cliente || '—',money(item.valor_total));
+        if (mode === 'venda') cells.push(item.cliente || '—',money(item.valor_kg),money(item.valor_total),
+          item.forma_pagamento || 'Não informada',item.recebido_em ? 'Recebido em '+investmentDate(item.recebido_em) :
+            item.vencimento ? 'A receber · '+investmentDate(item.vencimento) : item.forma_pagamento ? 'A receber' : '—');
         if (mode === 'consumo') cells.push(item.destino);
-        if (mode === 'producao') cells.push(item.formula ? item.formula+' · v'+item.formula_versao : 'Avulsa',
+        if (mode === 'producao') cells.push('Nº '+item.id,item.formula ? item.formula+' · v'+item.formula_versao : 'Avulsa',
           item.valor_total === null ? '—' : money(item.valor_total));
         cells.push(item.observacao || '—');
         row.append(...cells.map(value=>el('td',value)),movementStatus(item));
         const action = el('td');
+        if (mode==='producao' && item.formula) {
+          const stockDetails = el('button','Movimentos do lote');
+          stockDetails.onclick = async () => {
+            try {
+              const moves = await operationRpc('ninho_estoque_lote_fabrica',{p_id:item.id});
+              if (version !== loadVersion || current !== sequence) return;
+              const detail = el('div');
+              operationTable(detail,['Data','Ingrediente','Movimentação','Quantidade','Custo'],moves.map(move=>[
+                investmentDate(move.data),move.nome,move.tipo==='fabricacao' ? 'Baixa na fabricação' : 'Devolução ao estoque',
+                (move.tipo==='fabricacao' ? '−' : '+')+kilos(move.quantidade_kg),money(move.custo)
+              ]));
+              operationDialog('Movimentos de estoque · Fabricação nº '+item.id,detail);
+            } catch (error) {
+              msg(error.message);
+            }
+          };
+          action.append(stockDetails);
+        }
         if (!item.cancelado_em) {
+          if (mode==='venda' && item.forma_pagamento && !item.recebido_em) {
+            const receive = el('button','Confirmar recebimento');
+            receive.onclick = async () => {
+              const date = today();
+              if (!window.confirm('Confirmar recebimento de '+money(item.valor_total)+' em '+investmentDate(date)+'?')) return;
+              receive.disabled = true;
+              try {
+                await operationRpc('ninho_confirmar_recebimento_racao',{p_id:item.id,p_data:date});
+                await load('Recebimento da ração confirmado.');
+              } catch (error) {
+                msg(error.message);
+                receive.disabled = false;
+              }
+            };
+            action.append(receive);
+          }
           const cancel = el('button','Cancelar lançamento');
           cancel.onclick = async () => {
             const reason = window.prompt('Motivo do cancelamento');

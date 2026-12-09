@@ -1480,6 +1480,7 @@ let selectedModule, loadVersion = 0;
 const pageSize = 100;
 
 const investmentStatuses = {planejado: 'Planejado', parcial: 'Pago em parte', vencido: 'Vencido', quitado: 'Quitado'};
+const investmentPriorities = {baixa:'Baixa',normal:'Normal',alta:'Alta'};
 const investmentCategories = ['Compra do imóvel', 'Obras e galpões', 'Equipamentos', 'Aquisição de aves', 'Fábrica de ração', 'Energia e água', 'Veículos', 'Outros'];
 
 function investmentField(form, label, name, type, value = '', required = false) {
@@ -1516,44 +1517,89 @@ function investmentTable(columns) {
   return {wrapper, body};
 }
 
-function newInvestmentForm(module = 'investimentos') {
-  const section = el('details');
+function newInvestmentForm(module = 'investimentos', expanded = false, item = null, refresh) {
+  const section = el(item ? 'dialog' : 'details');
   section.className = 'investment-box';
   const form = el('form');
   form.className = 'grid';
-  investmentField(form, 'Descrição', 'descricao', 'text', '', true).placeholder = 'Ex. reforma do telhado do Galpão 1';
+  const description = investmentField(form,'Descrição','descricao','text',item?.descricao || '',true);
+  description.placeholder = 'Ex. reforma do telhado do Galpão 1';
+  description.maxLength = 150;
   const category = investmentField(form, 'Categoria', 'categoria', 'text',
-    module === 'configuracoes' ? 'Compra do imóvel' : '', true);
+    item?.categoria ?? (module === 'configuracoes' ? 'Compra do imóvel' : ''), true);
+  category.maxLength = 100;
   category.setAttribute('list', 'investment-categories');
   const suggestions = el('datalist');
   suggestions.id = 'investment-categories';
   for (const item of investmentCategories) addOption(suggestions, item, item);
-  const amount = investmentField(form, 'Valor previsto (R$)', 'valor', 'number', '', true);
+  const amount = investmentField(form,'Valor previsto (R$)','valor','number',item?.valor ?? '',true);
   amount.step = '0.01';
-  amount.min = '0.01';
-  investmentField(form, 'Data do lançamento', 'data', 'date', today(), true);
-  investmentField(form, 'Vencimento', 'vencimento', 'date');
-  const submit = el('button', 'Salvar investimento');
-  form.append(suggestions, submit);
+  amount.min = item?.valor === 0 ? '0' : '0.01';
+  amount.max = '999999999999.99';
+  investmentField(form,'Data do cadastro','data','date',item?.data || today(),true);
+  investmentField(form,'Vencimento previsto','vencimento','date',item?.vencimento || '');
+  if (expanded) {
+    investmentField(form,'Projeto ou etapa','projeto','text',item?.projeto || '').maxLength = 120;
+    investmentField(form,'Fornecedor ou contratado','fornecedor','text',item?.fornecedor || '').maxLength = 120;
+    investmentField(form,'Nota, contrato ou referência','referencia_documento','text',item?.referencia_documento || '').maxLength = 120;
+    const priority = investmentField(form,'Prioridade','prioridade','select');
+    addOption(priority,'','Sem classificação');
+    for (const [key,label] of Object.entries(investmentPriorities)) addOption(priority,key,label);
+    priority.value = item?.prioridade ?? (item ? '' : 'normal');
+    investmentField(form,'Observações','observacao','text',item?.observacao || '').maxLength = 500;
+  }
+  const submit = el('button',item ? 'Salvar alterações' : 'Salvar investimento');
+  const error = el('p');
+  error.className = 'editmsg price-note';
+  error.setAttribute('role','status');
+  if (item) {
+    const back = el('button','Voltar');
+    back.type = 'button';
+    back.onclick = () => section.close();
+    form.append(back);
+  }
+  form.append(suggestions,error,submit);
   form.onsubmit = async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     const fields = Object.fromEntries(new FormData(form));
     if (!fields.descricao.trim() || !fields.categoria.trim()) {
-      msg('Preencha a descrição e a categoria.');
+      error.textContent = 'Preencha a descrição e a categoria.';
       return;
     }
+    const payload = {descricao:fields.descricao.trim(),categoria:fields.categoria.trim(),valor:fields.valor,
+      data:fields.data,vencimento:fields.vencimento || null};
+    if (expanded) for (const name of ['projeto','fornecedor','referencia_documento','prioridade','observacao']) {
+      payload[name] = fields[name].trim() || null;
+    }
     submit.disabled = true;
-    await completeAction(module, () => db.from('investimentos').insert({
-      descricao: fields.descricao.trim(), categoria: fields.categoria.trim(), valor: fields.valor,
-      data: fields.data, vencimento: fields.vencimento || null
-    }), 'Investimento registrado.');
-    submit.disabled = false;
+    error.textContent = '';
+    try {
+      const response = item ? await db.rpc('ninho_editar_investimento',{
+        p_id:item.id,p_versao:item.versao,p_descricao:payload.descricao,p_categoria:payload.categoria,p_valor:payload.valor,
+        p_data:payload.data,p_vencimento:payload.vencimento,p_projeto:payload.projeto,p_fornecedor:payload.fornecedor,
+        p_referencia:payload.referencia_documento,p_prioridade:payload.prioridade,p_observacao:payload.observacao
+      }) : await db.from('investimentos').insert(payload);
+      if (response.error) throw new Error(response.error.message);
+      if (item) section.close();
+      if (refresh) await refresh(item ? 'Investimento atualizado.' : 'Investimento registrado.');
+      else if (selectedModule===module) {
+        await show(module);
+        if (selectedModule===module) msg('Investimento registrado.');
+      }
+    } catch (failure) {
+      error.textContent = failure.message;
+    } finally {
+      submit.disabled = false;
+    }
   };
-  section.append(el('summary', module === 'configuracoes' ? 'Lançar compra do imóvel ou investimento' : 'Novo investimento'), form);
+  section.append(item ? el('h2','Editar investimento') :
+    el('summary',module === 'configuracoes' ? 'Lançar compra do imóvel ou investimento' : 'Novo investimento'),form);
+  if (item) section.addEventListener('close',()=>section.remove(),{once:true});
   return section;
 }
 
-function investmentPayment(item) {
+function investmentPayment(item, refresh) {
   const dialog = el('dialog');
   const form = el('form');
   form.className = 'grid';
@@ -1561,12 +1607,10 @@ function investmentPayment(item) {
   value.min = '0.01';
   value.max = String(item.saldo);
   value.step = '0.01';
+  value.value = value.max;
   const date = investmentField(form, 'Data do pagamento', 'data', 'date', today(), true);
   date.max = today();
-  const method = investmentField(form, 'Forma de pagamento', 'forma', 'select', '', true);
-  for (const choice of ['', 'Pix', 'Boleto', 'Transferência', 'Cartão', 'Dinheiro', 'Outro']) {
-    addOption(method, choice, choice || 'Selecione');
-  }
+  salePaymentField(form,'forma','Forma de pagamento',null,true);
   investmentField(form, 'Observação', 'observacao', 'text').maxLength = 300;
   const back = el('button', 'Voltar');
   back.type = 'button';
@@ -1594,7 +1638,8 @@ function investmentPayment(item) {
       const result = await db.rpc('ninho_registrar_pagamento_investimento', operation);
       if (result.error) throw Object.assign(new Error(result.error.message), {code:result.error.code});
       dialog.close();
-      if (selectedModule === 'investimentos') {
+      if (refresh) await refresh('Pagamento registrado.');
+      else if (selectedModule === 'investimentos') {
         await show('investimentos');
         if (selectedModule === 'investimentos') msg('Pagamento registrado.');
       }
@@ -1616,7 +1661,14 @@ async function investmentPayments(item) {
   if (selectedModule !== 'investimentos') return;
   if (result.error) return msg(result.error.message);
   const dialog = el('dialog');
-  dialog.append(el('h2', 'Pagamentos de investimento'), el('p', item.descricao));
+  dialog.append(el('h2','Detalhes e pagamentos'),el('p',item.descricao));
+  const details = el('dl');
+  for (const [label,value] of [['Projeto',item.projeto],['Fornecedor',item.fornecedor],
+    ['Nota, contrato ou referência',item.referencia_documento],['Observações',item.observacao],
+    ['Previsto',money(item.valor)],['Pago',money(item.pago)],['Saldo',money(item.saldo)]]) {
+    if (value) details.append(el('dt',label),el('dd',value));
+  }
+  dialog.append(details,el('h3','Histórico de pagamentos'));
   if (!result.data.length) {
     dialog.append(el('p', item.quitacao_legada
       ? 'Quitado em um lançamento anterior, sem parcelas discriminadas.'
@@ -1641,109 +1693,144 @@ async function investmentPayments(item) {
 
 async function investmentsView(view, version) {
   let page = 0;
-  let search = '';
-  let status = '';
-  const initial = await db.rpc('ninho_painel_investimentos', {p_busca:search,p_situacao:status,p_pagina:page});
-  if (version !== loadVersion) return true;
-  if (initial.error?.code === 'PGRST202') {
-    view.append(el('p', 'A atualização do painel de investimentos ainda precisa ser aplicada no Supabase.'));
+  let params = {p_busca:'',p_situacao:'',p_prioridade:'',p_inicio:null,p_fim:null};
+  const fetchPage = next => db.rpc('ninho_investimentos_detalhados',{...params,p_pagina:next});
+  const initial = await fetchPage(0);
+  if (version!==loadVersion) return true;
+  if (initial.error?.code==='PGRST202') {
+    view.append(el('p','Execute Instalar_Investimentos.sql no Supabase para liberar o painel e os dados completos.'));
     return false;
   }
   if (initial.error || !initial.data) {
-    msg(initial.error?.message || 'Não foi possível carregar os investimentos.');
+    view.append(el('p',initial.error?.message || 'Não foi possível carregar os investimentos.'));
     return true;
   }
 
   const metrics = el('div');
-  metrics.className = 'metrics investment-metrics';
-  for (const [label, field] of [['Total previsto','total'], ['Total pago','pago'], ['Saldo a pagar','aberto'], ['Saldo vencido','vencido']]) {
-    const metric = el('div', label);
-    metric.className = 'metric';
-    metric.append(el('h3', money(initial.data.resumo[field])));
-    if (field === 'vencido' && initial.data.resumo[field] > 0) metric.classList.add('negative');
-    metrics.append(metric);
-  }
-
   const filters = el('form');
-  filters.className = 'investment-filters';
-  const searchInput = investmentField(filters,'Buscar investimento','busca','search');
-  searchInput.placeholder = 'Descrição ou categoria';
-  searchInput.maxLength = 100;
-  const statusInput = investmentField(filters,'Situação','situacao','select');
-  addOption(statusInput,'','Todas');
-  for (const [value, label] of Object.entries(investmentStatuses)) addOption(statusInput,value,label);
-  const filter = el('button', 'Filtrar');
-  filters.append(filter);
+  filters.className = 'grid client-filters';
+  const search = investmentField(filters,'Buscar investimento','busca','search');
+  search.placeholder = 'Descrição, projeto, fornecedor ou documento';
+  search.maxLength = 120;
+  const situation = investmentField(filters,'Situação','situacao','select');
+  addOption(situation,'','Todas');
+  for (const [key,label] of Object.entries(investmentStatuses)) addOption(situation,key,label);
+  const priority = investmentField(filters,'Prioridade','prioridade','select');
+  addOption(priority,'','Todas');
+  for (const [key,label] of Object.entries(investmentPriorities)) addOption(priority,key,label);
+  const from = investmentField(filters,'Cadastro a partir de','inicio','date');
+  const until = investmentField(filters,'Cadastro até','fim','date');
+  const clear = el('button','Limpar filtros');
+  clear.type = 'button';
+  clear.onclick = () => {filters.reset(); filters.requestSubmit();};
+  filters.append(el('button','Filtrar'),clear);
 
   const records = el('div');
   records.setAttribute('aria-live','polite');
-  let request = 0;
-  const load = async next => {
-    const currentRequest = ++request;
+  let sequence = 0;
+  const load = async (next, feedback = '') => {
+    const token = ++sequence;
     records.setAttribute('aria-busy','true');
-    const result = await db.rpc('ninho_painel_investimentos', {p_busca:search,p_situacao:status,p_pagina:next});
-    if (version !== loadVersion || currentRequest !== request) return;
-    records.setAttribute('aria-busy','false');
-    if (result.error || !result.data) {
-      msg(result.error?.message || 'Não foi possível atualizar a lista.');
-      return;
+    try {
+      const result = await fetchPage(next);
+      if (version!==loadVersion || token!==sequence) return;
+      if (result.error || !result.data) throw new Error(result.error?.message || 'Não foi possível consultar os investimentos.');
+      if (next>0 && !result.data.registros.length) return load(next-1,feedback);
+      page = next;
+      render(result.data);
+      if (feedback) msg(feedback);
+    } catch (error) {
+      if (version===loadVersion && token===sequence) msg(error.message);
+    } finally {
+      if (token===sequence) records.setAttribute('aria-busy','false');
     }
-    page = next;
-    render(result.data);
   };
+
+  const registration = newInvestmentForm('investimentos',true,null,async feedback=>{
+    registration.querySelector('form').reset();
+    registration.open = false;
+    await load(0,feedback);
+  });
+  registration.open = !initial.data.total_filtrado;
   const render = data => {
+    const totals = data.resumo;
+    metrics.replaceChildren(el('h3','Resumo dos investimentos'),financialCards([
+      ['Valor previsto',money(totals.total)],['Pago',money(totals.pago)],['Saldo a pagar',money(totals.aberto)],
+      ['Saldo vencido',money(totals.vencido),totals.vencido>0],['A vencer nos próximos 30 dias',money(totals.proximos)]
+    ]));
     records.replaceChildren();
     if (!data.registros.length) {
-      records.append(el('p', search || status ? 'Nenhum investimento encontrado.' : 'Nenhum investimento registrado.'));
+      records.append(el('p','Nenhum investimento para os filtros selecionados.'));
       return;
     }
-    const {wrapper, body} = investmentTable(
-      ['Investimento', 'Data', 'Vencimento', 'Valor previsto', 'Pago', 'Saldo', 'Situação', 'Ações']);
+
+    const {wrapper,body} = investmentTable(['Investimento','Vencimento','Previsto','Pago','Saldo','Situação','Ações']);
     for (const item of data.registros) {
       const row = el('tr');
       const description = el('td');
-      description.append(el('strong', item.descricao), el('span', item.categoria));
-      row.append(description, ...[investmentDate(item.data), investmentDate(item.vencimento),
-        money(item.valor), money(item.pago), money(item.saldo)].map(value => el('td',value)));
+      description.append(el('strong',item.descricao),el('span',[item.categoria,item.projeto,item.fornecedor].filter(Boolean).join(' · ')));
+      const badge = el('span',investmentStatuses[item.situacao]);
+      badge.className = 'investment-status investment-'+item.situacao;
       const statusCell = el('td');
-      const badge = el('span', investmentStatuses[item.situacao]);
-      badge.className = 'investment-status investment-' + item.situacao;
       statusCell.append(badge);
+      if (item.prioridade==='alta') statusCell.append(' · Prioridade alta');
       const actions = el('td');
-      if (item.saldo > 0) {
-        const pay = el('button', 'Registrar pagamento');
-        pay.onclick = () => investmentPayment(item);
+      if (item.saldo>0) {
+        const pay = el('button','Registrar pagamento');
+        pay.onclick = () => investmentPayment(item,feedback=>load(page,feedback));
         actions.append(pay);
       }
-      const history = el('button','Ver pagamentos');
+      const history = el('button','Ver detalhes');
       history.onclick = () => investmentPayments(item);
       actions.append(history);
-      rowActions('investimentos', item, actions);
-      row.append(statusCell, actions);
+      const other = el('details');
+      other.className = 'finance-row-actions';
+      const edit = el('button','Editar');
+      edit.onclick = () => {
+        const dialog = newInvestmentForm('investimentos',true,item,feedback=>load(page,feedback));
+        document.body.append(dialog);
+        dialog.showModal();
+      };
+      other.append(el('summary','Mais ações'),edit);
+      rowActions('investimentos',item,other);
+      actions.append(other);
+      row.append(description,...[investmentDate(item.vencimento),money(item.valor),money(item.pago),money(item.saldo)]
+        .map(value=>el('td',value)),statusCell,actions);
       body.append(row);
     }
-    const download = el('button', 'Exportar página CSV');
-    download.onclick = () => exportRows('investimentos',data.registros.map(({quitacao_legada, ...item}) => item),new Map());
-    records.append(wrapper, download);
-    if (data.total_filtrado > 20) {
-      const previous = el('button', 'Anterior');
-      previous.disabled = page === 0;
-      previous.onclick = () => load(page - 1);
-      const next = el('button', 'Próxima');
-      next.disabled = (page + 1) * 20 >= data.total_filtrado;
-      next.onclick = () => load(page + 1);
-      records.append(previous, el('span', 'Página ' + (page + 1)), next);
+    records.append(wrapper);
+    const summary = el('details');
+    summary.className = 'investment-box';
+    summary.append(el('summary','Totais por categoria'));
+    operationTable(summary,['Categoria','Previsto','Pago','Saldo'],data.categorias.map(item=>[
+      item.categoria,money(item.total),money(item.pago),money(item.saldo)
+    ]));
+    records.append(summary);
+    const download = el('button','Exportar página CSV');
+    download.onclick = () => exportRows('investimentos',data.registros.map(({quitacao_legada,versao,...item})=>item),new Map());
+    records.append(download);
+    if (page>0 || data.total_filtrado>20) {
+      const previous = el('button','Anterior');
+      previous.disabled = page===0;
+      previous.onclick = () => load(page-1);
+      const next = el('button','Próxima');
+      next.disabled = (page+1)*20>=data.total_filtrado;
+      next.onclick = () => load(page+1);
+      records.append(previous,el('span','Página '+(page+1)),next);
     }
   };
+
   filters.onsubmit = event => {
     event.preventDefault();
-    search = searchInput.value.trim();
-    status = statusInput.value;
+    if (from.value && until.value && from.value>until.value) {
+      msg('A data inicial precisa ser anterior ou igual à data final.');
+      return;
+    }
+    params = {p_busca:search.value.trim(),p_situacao:situation.value,p_prioridade:priority.value,
+      p_inicio:from.value || null,p_fim:until.value || null};
     load(0);
   };
-
-  view.append(metrics, newInvestmentForm(), el('h3','Investimentos registrados'), filters, records,
-    reversalHistory('investimentos'));
+  view.append(metrics,registration,el('h3','Consultar investimentos'),filters,records,reversalHistory('investimentos'));
   render(initial.data);
   return true;
 }

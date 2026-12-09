@@ -4038,7 +4038,7 @@ async function show(key, page = 0, teamResult) {
   if (key==='receitas') key = 'recebimentos';
   const activityLote = ['lotes','frangos_corte','vacas_leiteiras','codornas'].includes(key);
   const activityVenda = Object.hasOwn(vendasAtividades,key);
-  const activeKey = activityLote ? 'lotes' : activityVenda ? 'vendas' : ['recebimentos','receitas_relatorio'].includes(key) ? 'receitas'
+  const activeKey = activityLote ? 'lotes' : activityVenda ? 'vendas' : ['recebimentos','receitas_relatorio','receitas_aves'].includes(key) ? 'receitas'
     : ['pagamentos','despesas_relatorio'].includes(key) ? 'despesas' : key;
   selectedModule = key;
   const version = ++loadVersion;
@@ -4077,6 +4077,10 @@ async function show(key, page = 0, teamResult) {
   if (key === 'frangos_corte' && admin) return corteView(view,version);
   if (key === 'rastreabilidade' && admin) return flockTraceView(view,version);
   if (key === 'entregas' && admin) return deliveryAgenda(view,version);
+  if (admin && key === 'receitas_aves') {
+    view.append(financeNavigation(key));
+    return receitasAvesView(view,version);
+  }
   if (admin && ['pagamentos','despesas_relatorio','receitas_relatorio'].includes(key)) {
     view.append(financeNavigation(key));
     return paymentsView(view,version,{pagamentos:'pagamentos',despesas_relatorio:'despesas',receitas_relatorio:'receitas'}[key]);
@@ -4278,6 +4282,7 @@ function financialCards(entries) {
 function dreRows(d) {
   return [
     ['Receita de ovos entregues',d.vendas_ovos], ['Receita de vendas de ração',d.vendas_racao],
+    ['Receita de frango de corte',d.vendas_corte ?? 0], ['Receita de ovos de codorna',d.vendas_codorna ?? 0],
     ['Receita bruta',d.receita,true], ['(-) Tributos sobre vendas',-d.tributos_vendas],
     ['Receita líquida',d.receita-d.tributos_vendas,true],
     ['(-) Custos e despesas variáveis',-d.variaveis], ['(-) Comissões das vendas do período',-d.comissoes],
@@ -4595,7 +4600,7 @@ async function companyFinance(view, mode, version) {
       ['Investimentos registrados',money(data.investimentos_registrados)],
       ['Investimentos pagos',money(data.investimentos_pagos)],
       ['Saldo de caixa do período',money(data.caixa),data.caixa<0]
-    ]),el('p','As vendas de ração entram no resultado. O caixa mostra os recebimentos confirmados registrados no ERP. A compra do imóvel aparece em investimentos.'));
+    ]),el('p','O resultado inclui as vendas registradas de frango de corte, ovos de codorna e ração. O caixa mostra os recebimentos confirmados e as devoluções registradas. A compra do imóvel aparece em investimentos.'));
     if (data.categorias.length) {
       const categories = investmentTable(['Categoria de custo','Total do período']);
       categories.wrapper.classList.add('company-financial-table');
@@ -5061,8 +5066,8 @@ function expensePaymentHistory(item) {
 }
 
 function financeNavigation(key) {
-  const groups = ['recebimentos','receitas_relatorio'].includes(key)
-    ? [['recebimentos','Vendas e recebimentos'],['receitas_relatorio','Receitas confirmadas por mês']]
+  const groups = ['recebimentos','receitas_relatorio','receitas_aves'].includes(key)
+    ? [['recebimentos','Vendas e recebimentos'],['receitas_aves','Frango e ovos de codorna'],['receitas_relatorio','Receitas confirmadas por mês']]
     : [['despesas','Lançar e pagar despesas'],['pagamentos','Pagamentos realizados'],['despesas_relatorio','Relatório de despesas']];
   const bar = el('div');
   bar.className = 'factory-navigation';
@@ -5074,6 +5079,106 @@ function financeNavigation(key) {
     bar.append(button);
   }
   return bar;
+}
+
+const receitaAvesProduto = {corte:'Frango de corte',codorna:'Ovos de codorna'};
+
+function dialogReceitaAves(item,parcela,refresh) {
+  const venda = !parcela;
+  const form = el('form');
+  form.className = 'grid';
+  const saldo = Math.max(0,Math.round((Number(item.valor)-Number(item.recebido))*100)/100);
+  form.append(el('p',receitaAvesProduto[item.origem]+' · '+(item.cliente || 'Cliente não informado')+' · '+(corteFormas[item.forma] || 'Forma não informada')));
+  const date = operationInput(form,venda ? 'Data do recebimento' : 'Data da devolução','data','date',today(),true);
+  date.min = parcela?.data ?? item.data;
+  date.max = today();
+  if (venda) {
+    const valor = operationNumber(form,'Valor recebido (R$)','valor','0.01',saldo.toFixed(2));
+    valor.max = saldo.toFixed(2);
+  } else {
+    form.append(el('p','Valor devolvido: '+money(parcela.valor)));
+    operationInput(form,'Motivo da devolução','motivo','text','',true);
+  }
+  const dialog = operationDialog(venda ? 'Confirmar recebimento' : 'Registrar devolução',form);
+  let tentativa;
+  operationForm(form,venda ? 'Confirmar recebimento' : 'Confirmar devolução',async fields => {
+    const dados = {...fields,parcela:parcela?.id ?? null};
+    const assinatura = JSON.stringify(dados);
+    if (tentativa?.assinatura !== assinatura) tentativa = {assinatura,chave:crypto.randomUUID()};
+    const result = await db.rpc('ninho_movimentar_receita_aves',{
+      p_origem:item.origem,p_venda:item.venda_id,p_acao:venda ? 'receber' : 'estornar',
+      p_dados:{...dados,chave:tentativa.chave}
+    });
+    if (result.error) throw result.error;
+    dialog.close();
+    await refresh();
+  });
+}
+
+async function receitasAvesView(view,version) {
+  const section = el('section');
+  view.append(el('h3','Vendas de frango e ovos de codorna'),section);
+  let page = 0;
+  let sequence = 0;
+  const load = async () => {
+    if (version !== loadVersion) return;
+    const token = ++sequence;
+    section.textContent = 'Consultando vendas e recebimentos…';
+    const {data,error} = await db.rpc('ninho_financeiro_aves',{p_pagina:page});
+    if (version !== loadVersion || token !== sequence) return;
+    if (error || !data) {
+      section.textContent = error?.code === 'PGRST202'
+        ? 'Execute Integrar_Receitas_e_DRE_Aves.sql no Supabase para ativar estas receitas.'
+        : error?.message || 'Receitas indisponíveis para este perfil.';
+      return;
+    }
+
+    section.replaceChildren();
+    operationTable(section,['Venda','Data','Cliente','Lote','Valor','Recebido','Saldo a receber','Pagamento','Ações'],data.slice(0,25).map(item => {
+      const actions = el('div');
+      actions.className = 'table-actions';
+      const saldo = item.cancelado_em ? 0 : Math.max(0,Math.round((Number(item.valor)-Number(item.recebido))*100)/100);
+      if (item.cancelado_em) actions.append(cancellationBadge());
+      if (saldo > 0) {
+        const receive = el('button','Confirmar recebimento');
+        receive.onclick = () => dialogReceitaAves(item,null,load);
+        actions.append(receive);
+      }
+      if (item.parcelas.length) {
+        const history = el('button','Recebimentos e devoluções');
+        history.onclick = () => {
+          const details = el('section');
+          const dialog = operationDialog('Recebimentos e devoluções',details);
+          operationTable(details,['Data','Valor','Situação','Ação'],item.parcelas.map(parcela => {
+            const action = el('div');
+            if (!parcela.estornado_em) {
+              const refund = el('button','Registrar devolução');
+              refund.onclick = () => {
+                dialog.close();
+                dialogReceitaAves(item,parcela,load);
+              };
+              action.append(refund);
+            }
+            return [investmentDate(parcela.data),money(parcela.valor),parcela.estornado_em
+              ? 'Devolvido em '+investmentDate(parcela.estornado_em)+' · '+parcela.motivo : 'Confirmado',action];
+          }));
+        };
+        actions.append(history);
+      }
+      return [receitaAvesProduto[item.origem]+' nº '+item.venda_id,investmentDate(item.data),item.cliente,item.lote,
+        money(item.valor),money(item.recebido),money(saldo),corteFormas[item.forma],actions];
+    }));
+    if (page > 0 || data.length > 25) {
+      const previous = el('button','Anterior');
+      previous.disabled = page === 0;
+      previous.onclick = () => {page--; void load();};
+      const next = el('button','Próxima');
+      next.disabled = data.length <= 25;
+      next.onclick = () => {page++; void load();};
+      section.append(previous,next);
+    }
+  };
+  await load();
 }
 
 let revenueHorizon = '30';
@@ -5110,7 +5215,8 @@ async function revenueForecast(section, version) {
       openSales.append(el('summary','Vendas com saldo a receber ('+vendas.quantidade+')'));
       const names = {pendente:'Aguardando aprovação',aprovado:'Aprovada',entregue:'Entregue'};
       operationTable(openSales,['Venda e cliente','Situação','Data prevista','Venda','Recebido','Parcelas pendentes','Saldo a receber'],vendas.registros.map(item=>[
-        'Nº '+item.id+' · '+(item.cliente || 'Cliente não informado'),names[item.status],
+        (receitaAvesProduto[item.origem] || 'Ovos de galinha')+' nº '+item.id+' · '+(item.cliente || 'Cliente não informado'),
+        receitaAvesProduto[item.origem] ? 'Registrada' : names[item.status],
         item.previsao ? investmentDate(item.previsao) : 'Sem data',money(item.valor_total),money(item.recebido),money(item.pendente),money(item.saldo)
       ]));
       if (vendas.quantidade>30) openSales.append(el('p','Exibindo os primeiros 30 saldos. O cartão inclui todos no horizonte.'));
@@ -5146,7 +5252,7 @@ function paymentSections(data, mode, basis = 'pagamentos') {
     return [{
       title:'Receitas confirmadas',columns:['Data efetiva','Venda','Cliente','Produto','Forma de pagamento','Valor (R$)'],
       moneyColumns:[5],values:data.registros.map(item=>[
-        investmentDate(item.data),'Venda nº '+item.venda_id,item.cliente,item.produto,item.forma,item.valor
+        investmentDate(item.data),(item.estorno ? 'Devolução da venda nº ' : 'Venda nº ')+item.venda_id,item.cliente,item.produto,item.forma,item.valor
       ])
     }];
   }
@@ -5226,9 +5332,9 @@ async function paymentsView(view, version, initialBasis) {
     const period = (isReceipts ? 'Receitas recebidas de ' : isExpenses ? 'Despesas de ' : 'Pagamentos de ')+investmentDate(data.mes)+' a '+investmentDate(data.ate);
     area.append(el('h3',current.mode==='analitico' ? 'Relatório analítico' : 'Relatório consolidado'),
       el('p',period),financialCards([
-        [isReceipts ? 'Total recebido' : isExpenses ? 'Total das despesas' : 'Total pago',money(data.total)],
+        [isReceipts ? 'Total recebido após devoluções' : isExpenses ? 'Total das despesas' : 'Total pago',money(data.total)],
         ...(isExpenses ? [['Pago até o fim do período',money(data.pago)],['Saldo a pagar',money(data.saldo)]] : []),
-        [isReceipts ? 'Recebimentos confirmados' : isExpenses ? 'Despesas registradas' : 'Pagamentos registrados',reportNumbers.format(data.quantidade)]
+        [isReceipts ? 'Movimentações confirmadas' : isExpenses ? 'Despesas registradas' : 'Pagamentos registrados',reportNumbers.format(data.quantidade)]
       ]));
     const sections = paymentSections({...data,registros:data.registros.slice(0,30)},current.mode,current.basis);
     for (const section of sections) {

@@ -188,3 +188,15 @@ dialog dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .company-equilibrium .financial-positive { color: #185135; background: #e7f3e7; border-top-color: #257445; }
 .company-equilibrium .negative { background: #fff3f0; border-top-color: #a42d26; }
 .company-financial-table td:first-child { white-space: normal; }
+
+.finance-forecast {
+  margin: 18px 0 22px;
+  padding: 16px;
+  border: 1px solid #dce4da;
+  border-radius: 10px;
+  background: #f5f8f4;
+}
+.finance-forecast .company-month { margin: 8px 0; }
+.finance-forecast .investment-box { background: white; }
+.finance-row-actions { margin: 4px; }
+.finance-row-actions summary { cursor: pointer; color: var(--green); }

@@ -34,7 +34,7 @@ async function start() {
   $('who').textContent = profile.nome + ' | ' + profile.perfil;
   const admin = profile.perfil === 'administrador';
   const modules = admin
-    ? ['painel', 'dre', 'relatorios', 'configuracoes', 'simulador', ...Object.keys(defs).flatMap(key => key === 'racao' ? [key, 'fabrica_racao'] : key === 'despesas' ? [key,'pagamentos'] : key === 'recebimentos' ? [key,'receitas']
+    ? ['painel', 'dre', 'relatorios', 'configuracoes', 'simulador', ...Object.keys(defs).flatMap(key => key === 'racao' ? [key, 'fabrica_racao'] : key === 'recebimentos' ? ['receitas']
       : key === 'estoque' ? [key,'rastreabilidade'] : key === 'vendas' ? [key,'entregas'] : [key])]
     : access[profile.perfil] || [];
   const moduleLabels = {
@@ -42,7 +42,7 @@ async function start() {
     dre: 'DRE',
     relatorios: 'Relatórios',
     pagamentos: 'Pagamentos',
-    receitas: 'Receitas recebidas',
+    receitas: 'Receitas',
     rastreabilidade: 'Rastreabilidade',
     entregas: 'Entregas e recorrências',
     configuracoes: 'Configurações administrativas',
@@ -138,6 +138,10 @@ function fieldLabel(key, name) {
     const commissionLabels = {data_venda:'Data da venda',percentual:'Comissão aplicada (%)',valor:'Comissão total',
       valor_liberado:'Valor liberado',valor_pago:'Valor pago',data_pagamento:'Data do pagamento',status:'Situação'};
     if (commissionLabels[name]) return commissionLabels[name];
+  }
+  if (key==='recebimentos') {
+    const receiptLabels = {data:'Data do recebimento',valor:'Valor da parcela',confirmado:'Situação'};
+    if (receiptLabels[name]) return receiptLabels[name];
   }
   if (key === 'funcionarios') {
     const staffLabels = {tipo_vinculo:'Tipo de vínculo',data_admissao:'Admissão',email:'E-mail',
@@ -682,7 +686,7 @@ function receiptRegistration(options) {
   const showMethod = () => {
     const selected = sales.find(row=>String(row.id)===sale.value);
     destination.textContent = selected?.forma_pagamento
-      ? 'O recebimento será vinculado a '+receiptSaleLabel(selected)+'.'
+      ? 'Forma da venda: '+selected.forma_pagamento+'.'
       : selected ? 'Defina a forma desta venda na aba Vendas antes de registrar.'
       : 'Os números são os códigos das vendas. Selecione uma venda aprovada ou entregue pelo nome do cliente.';
     if (selected) value.max = String(selected.valor_total);
@@ -1118,6 +1122,7 @@ function commissionPayment(row) {
 }
 
 function recordColumns(key, row) {
+  if (key==='recebimentos') return ['venda_id','data','forma_pagamento','valor','confirmado'];
   if (key==='comissoes') return ['venda_id','data_venda','vendedor_id','percentual','valor','valor_liberado',
     'valor_pago','status','data_pagamento'];
   return Object.keys(row).filter(column =>
@@ -1138,6 +1143,8 @@ function visibleValue(key, row, column, people) {
     if (column==='data_venda') return investmentDate(row.venda_comissao?.data);
     if (column==='data_pagamento') return investmentDate(value);
   }
+  if (key==='recebimentos' && column==='confirmado') return value ? 'Confirmado' : 'Pendente';
+  if (key==='recebimentos' && column==='data') return investmentDate(value);
   if (key === 'recebimentos' && column === 'venda_id' && value != null) {
     return receiptSaleLabel(row.venda_relacionada || {id:value});
   }
@@ -1184,7 +1191,8 @@ function tableFor(key, rows, actions, people = new Map()) {
     }
     for (const column of columns) {
       const value = visibleValue(key, row, column, people);
-      const display = key==='comissoes' && ['valor','valor_liberado','valor_pago'].includes(column) && value!=null ? money(value)
+      const display = key==='recebimentos' && column==='valor' ? money(value)
+        : key==='comissoes' && ['valor','valor_liberado','valor_pago'].includes(column) && value!=null ? money(value)
         : key==='comissoes' && column==='percentual' && value!=null ? Number(value).toLocaleString('pt-BR')+'%'
         : ['linha', 'linha_movimentada'].includes(column) ? lineLabel(value)
         : value === null ? '' : typeof value === 'object' ? JSON.stringify(value)
@@ -3273,14 +3281,17 @@ function viewClientDetails(row) {
 }
 
 async function show(key, page = 0, teamResult) {
+  if (key==='receitas') key = 'recebimentos';
+  const activeKey = ['recebimentos','receitas_relatorio'].includes(key) ? 'receitas'
+    : ['pagamentos','despesas_relatorio'].includes(key) ? 'despesas' : key;
   selectedModule = key;
   const version = ++loadVersion;
-  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.module === key));
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.module === activeKey));
   msg('');
   const view = $('view');
   const headings = {painel: 'Visão geral', dre: 'DRE gerencial', relatorios: 'Relatórios', pagamentos: 'Pagamentos', receitas: 'Receitas recebidas', rastreabilidade: 'Rastreabilidade de ovos', entregas: 'Entregas e recorrências', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
   const manager = profile.perfil === 'gerente';
-  view.replaceChildren(el('h2', manager && key === 'vendas' ? 'Autorizações de desconto' : defs[key]?.[0] || headings[key]));
+  view.replaceChildren(el('h2',activeKey==='receitas' ? 'Receitas' : activeKey==='despesas' ? 'Despesas' : manager && key === 'vendas' ? 'Autorizações de desconto' : defs[key]?.[0] || headings[key]));
   if (key === 'configuracoes') return settings(view);
   if (key === 'simulador') return simulator(view);
   if (key === 'relatorios') {
@@ -3303,9 +3314,12 @@ async function show(key, page = 0, teamResult) {
   }
   if (key === 'rastreabilidade' && admin) return flockTraceView(view,version);
   if (key === 'entregas' && admin) return deliveryAgenda(view,version);
-  if (key === 'pagamentos' && admin) return paymentsView(view,version);
-  if (key === 'receitas' && admin) return paymentsView(view,version,'receitas');
+  if (admin && ['pagamentos','despesas_relatorio','receitas_relatorio'].includes(key)) {
+    view.append(financeNavigation(key));
+    return paymentsView(view,version,{pagamentos:'pagamentos',despesas_relatorio:'despesas',receitas_relatorio:'receitas'}[key]);
+  }
   if (key === 'despesas' && admin) {
+    view.append(financeNavigation(key));
     const costs = companyCostsPanel(true);
     view.append(costs.section);
     await costs.load();
@@ -3322,6 +3336,12 @@ async function show(key, page = 0, teamResult) {
   if (key === 'perfis' && admin) view.append(teamRegistration(teamResult));
   const canRegister = !['auditoria', 'perfis', 'comissoes'].includes(key) && (admin || (writable[profile.perfil] || []).includes(key));
   const placeholder = el('p', 'Carregando registros…');
+  if (key==='recebimentos' && admin) {
+    const forecast = el('section');
+    forecast.className = 'finance-forecast';
+    view.append(financeNavigation(key),forecast);
+    void revenueForecast(forecast,version);
+  }
   view.append(placeholder);
 
   try {
@@ -3356,8 +3376,14 @@ async function show(key, page = 0, teamResult) {
       ? db.from('ninho_plantel_atual').select('*').order('identificacao') : null;
     const expandedClientSchema = clientSchema && canRegister
       ? db.from('clientes').select(clientExtraFields.join(',')).limit(0) : null;
+    let choicesError;
+    const choices = canRegister ? referenceChoices(key).catch(error=>{
+      if (key!=='recebimentos') throw error;
+      choicesError = error;
+      return {};
+    }) : {};
     const [result, options, stockResult, plantelResult, clientSchemaResult, expandedClientResult, commissionTeam] = await Promise.all([
-      data, canRegister ? referenceChoices(key) : {}, stock, plantel, clientSchema, expandedClientSchema, commissionsTeam
+      data, choices, stock, plantel, clientSchema, expandedClientSchema, commissionsTeam
     ]);
     if (version !== loadVersion) return;
     const failed = [result, stockResult, plantelResult].find(response => response?.error);
@@ -3412,7 +3438,18 @@ async function show(key, page = 0, teamResult) {
       view.append(el('h3','Buscar clientes'),clientFilterForm());
     } else if (canRegister) {
       if (key === 'clientes') view.append(el('p','A atualização do cadastro de clientes ainda precisa ser aplicada no Supabase.'));
-      view.append(key === 'racao' ? readyFeedPurchase(options) : key === 'recebimentos' ? receiptRegistration(options) : registerForm(key, options));
+      if (key==='recebimentos') {
+        const registration = el('details');
+        registration.className = 'investment-box';
+        registration.open = true;
+        registration.append(el('summary','Registrar recebimento de venda'));
+        if (choicesError) registration.append(el('p',choicesError.message.includes('forma_pagamento')
+          ? 'Execute Reparar_Base_Financeira_Se_Necessario.sql no Supabase para liberar a seleção de vendas.'
+          : 'Não foi possível carregar as vendas: '+choicesError.message));
+        else if (!options.venda_id?.length) registration.append(el('p','As vendas aprovadas ou entregues ficam disponíveis para registrar parcelas aqui.'));
+        else registration.append(receiptRegistration(options));
+        view.append(registration,el('h3','Recebimentos lançados'));
+      } else view.append(key === 'racao' ? readyFeedPurchase(options) : registerForm(key, options));
     }
     if (key==='comissoes') {
       const team = commissionTeam?.data ?? [];
@@ -3429,7 +3466,8 @@ async function show(key, page = 0, teamResult) {
       exportButton.onclick = () => exportRows(key, rows, people);
       view.append(exportButton);
     } else view.append(el('p',key==='comissoes' ?
-      'Nenhuma comissão encontrada. Confira o vendedor da venda e se ela já foi aprovada.' : 'Nenhum registro.'));
+      'Nenhuma comissão encontrada. Confira o vendedor da venda e se ela já foi aprovada.' :
+      key==='recebimentos' ? 'Nenhum recebimento lançado.' : 'Nenhum registro.'));
     if (admin && reversibleModules.has(key)) view.append(reversalHistory(key));
     if (page > 0 || result.data.length > pageSize) {
       const previous = el('button', 'Anterior');
@@ -3442,7 +3480,8 @@ async function show(key, page = 0, teamResult) {
     }
   } catch (error) {
     if (version !== loadVersion) return;
-    placeholder.remove();
+    if (key==='recebimentos') placeholder.textContent = 'Não foi possível carregar os recebimentos: '+error.message;
+    else placeholder.remove();
     msg(error.message);
   }
 }
@@ -3881,12 +3920,12 @@ function costRegistration(onSave, advanced = false) {
   investmentField(form,'Competência','data_competencia','date',today(),true);
   investmentField(form,'Vencimento','vencimento','date');
   investmentField(form,'Observação','observacao','text').maxLength = 300;
-  const save = el('button','Registrar custo');
+  const save = el('button',advanced ? 'Registrar despesa' : 'Registrar custo');
   const status = el('p');
   status.className = 'editmsg price-note';
   status.setAttribute('role','alert');
   form.append(options,status,save);
-  details.append(el('summary','Novo custo da empresa'),form);
+  details.append(el('summary',advanced ? 'Nova despesa' : 'Novo custo da empresa'),form);
   form.onsubmit = async event => {
     event.preventDefault();
     if (save.disabled) return;
@@ -3926,6 +3965,7 @@ function costActionDialog(item, payment, refresh) {
     value.min = '0.01';
     value.max = (Math.round(Number(item.valor)*100)-Math.round(Number(item.valor_pago)*100))/100;
     value.step = '0.01';
+    value.value = value.max;
     const date = investmentField(form,'Data do pagamento','data','date',today(),true);
     date.max = today();
     const method = investmentField(form,'Forma de pagamento','forma','select','',true);
@@ -4106,7 +4146,7 @@ function companyCostsPanel(advanced = false) {
     result.replaceChildren();
     if (response.error || !response.data) {
       result.textContent = response.error?.code === 'PGRST202'
-        ? 'Aplique a atualização de custos da empresa no Supabase.' : response.error?.message || 'Não foi possível carregar os custos.';
+        ? 'Execute Reparar_Base_Financeira_Se_Necessario.sql no Supabase para exibir as despesas.' : response.error?.message || 'Não foi possível carregar os custos.';
       return;
     }
     if (advanced && !employeeOptionsLoaded) {
@@ -4145,30 +4185,38 @@ function companyCostsPanel(advanced = false) {
         investmentDate(item.competencia),investmentDate(item.vencimento),money(item.valor),money(item.valor_pago)]
         .map(text=>el('td',text)));
       const actions = el('td');
+      const extraActions = el('details');
+      extraActions.className = 'finance-row-actions';
+      extraActions.append(el('summary','Mais ações'));
       if (advanced) {
         const balance = Math.max(0,Number(item.valor)-Number(item.valor_pago));
         const situation = item.natureza_financeira==='depreciacao' ? 'Sem pagamento'
           : balance===0 ? 'Pago' : item.vencimento && item.vencimento<today() ? 'Vencido'
           : Number(item.valor_pago)>0 ? 'Parcial' : 'A pagar';
-        row.append(el('td',item.natureza_financeira==='depreciacao' ? '—' : money(balance)),el('td',situation));
+        const statusCell = el('td');
+        const badge = el('span',situation);
+        badge.className = 'investment-status '+({Pago:'investment-quitado',Vencido:'investment-vencido',Parcial:'investment-parcial'}[situation] || '');
+        statusCell.append(badge);
+        row.append(el('td',item.natureza_financeira==='depreciacao' ? '—' : money(balance)),statusCell);
         const details = el('button','Ver detalhes');
         details.onclick = () => expensePaymentHistory(item);
-        actions.append(details);
+        extraActions.append(details);
         const cancel = el('button','Cancelar lançamento');
         cancel.onclick = () => launchReversal('despesas',item);
-        actions.append(cancel);
+        extraActions.append(cancel);
         const remove = el('button','Excluir');
         remove.onclick = () => deleteRecordDialog('despesas',item.id,item.descricao);
-        actions.append(remove);
+        extraActions.append(remove);
       }
       const classify = el('button','Classificar');
       classify.onclick = () => costActionDialog(item,false,load);
-      actions.append(classify);
+      (advanced ? extraActions : actions).append(classify);
       if (item.natureza_financeira!=='depreciacao' && Number(item.valor)>Number(item.valor_pago)) {
         const pay = el('button','Registrar pagamento');
         pay.onclick = () => costActionDialog(item,true,load);
         actions.append(pay);
       }
+      if (advanced) actions.append(extraActions);
       row.append(actions);
       table.body.append(row);
     }
@@ -4196,11 +4244,11 @@ function companyCostsPanel(advanced = false) {
   const registration = costRegistration(async savedMonth=>{
     month.value = savedMonth;
     page = 0;
-    await load('Custo registrado.');
+    await load(advanced ? 'Despesa registrada.' : 'Custo registrado.');
   },advanced);
   if (initialEmployee) registration.open = true;
-  section.append(el('h3',advanced ? 'Lançamentos de despesas' : 'Custos reais da empresa'),registration,
-    recurringCostsPanel(()=>month.value,load),monthForm,result);
+  section.append(registration,recurringCostsPanel(()=>month.value,load),
+    el('h3',advanced ? 'Despesas por competência' : 'Custos reais da empresa'),monthForm,result);
   if (advanced) section.append(reversalHistory('despesas'));
   else section.append(newInvestmentForm('configuracoes'));
   return {section,load};
@@ -4209,7 +4257,6 @@ function companyCostsPanel(advanced = false) {
 const paymentSources = {despesas:'Despesas gerais',funcionarios:'Funcionários',investimentos:'Investimentos',comissoes:'Comissões'};
 let targetEmployeeExpense = null;
 let paymentReportMode = 'analitico';
-let paymentReportBasis = 'pagamentos';
 
 function expensePaymentHistory(item) {
   return db.rpc('ninho_historico_pagamentos_despesa',{p_id:item.id}).then(result=>{
@@ -4247,6 +4294,82 @@ function expensePaymentHistory(item) {
     document.body.append(dialog);
     dialog.showModal();
   });
+}
+
+function financeNavigation(key) {
+  const groups = ['recebimentos','receitas_relatorio'].includes(key)
+    ? [['recebimentos','Vendas e recebimentos'],['receitas_relatorio','Receitas confirmadas por mês']]
+    : [['despesas','Lançar e pagar despesas'],['pagamentos','Pagamentos realizados'],['despesas_relatorio','Relatório de despesas']];
+  const bar = el('div');
+  bar.className = 'factory-navigation';
+  bar.setAttribute('aria-label','Seções do financeiro');
+  for (const [mode,label] of groups) {
+    const button = el('button',label);
+    button.setAttribute('aria-pressed',String(mode===key));
+    button.onclick = () => show(mode);
+    bar.append(button);
+  }
+  return bar;
+}
+
+let revenueHorizon = '30';
+
+async function revenueForecast(section, version) {
+  const filter = el('div');
+  filter.className = 'company-month';
+  const horizon = investmentField(filter,'Horizonte da previsão','dias','select');
+  for (const days of [30,60,90]) addOption(horizon,days,days+' dias');
+  horizon.value = revenueHorizon;
+  const content = el('div');
+  content.setAttribute('aria-live','polite');
+  section.append(el('h3','Vendas a receber e previsão'),filter,content);
+  let sequence = 0;
+  const load = async () => {
+    const token = ++sequence;
+    content.textContent = 'Consultando vendas e recorrências…';
+    try {
+      const response = await db.rpc('ninho_previsao_receitas',{p_dias:Number(horizon.value)});
+      if (version!==loadVersion || token!==sequence) return;
+      if (response.error || !response.data) throw new Error(response.error?.code==='PGRST202'
+        ? 'Execute Atualizar_Previsao_Receitas.sql no Supabase para exibir as vendas e a previsão.'
+        : response.error?.message || 'Não foi possível carregar a previsão.');
+      const {vendas,recorrencias,ate,agenda_disponivel:hasSchedule} = response.data;
+      content.replaceChildren(financialCards([
+        ['Vendas a receber no horizonte',money(vendas.total)],
+        ['Recorrências ainda sem venda',hasSchedule ? money(recorrencias.total) : '—'],
+        ['Previsão até '+investmentDate(ate),hasSchedule ? money(Number(vendas.total)+Number(recorrencias.total)) : '—']
+      ]));
+      content.append(el('p','As vendas incluem os saldos em atraso e '+vendas.sem_data+' sem data prevista. Confirme a entrada do dinheiro para aparecer em Receitas confirmadas.'));
+      const openSales = el('details');
+      openSales.className = 'investment-box';
+      openSales.open = true;
+      openSales.append(el('summary','Vendas com saldo a receber ('+vendas.quantidade+')'));
+      const names = {pendente:'Aguardando aprovação',aprovado:'Aprovada',entregue:'Entregue'};
+      operationTable(openSales,['Venda e cliente','Situação','Data prevista','Venda','Recebido','Parcelas pendentes','Saldo a receber'],vendas.registros.map(item=>[
+        'Nº '+item.id+' · '+(item.cliente || 'Cliente não informado'),names[item.status],
+        item.previsao ? investmentDate(item.previsao) : 'Sem data',money(item.valor_total),money(item.recebido),money(item.pendente),money(item.saldo)
+      ]));
+      if (vendas.quantidade>30) openSales.append(el('p','Exibindo os primeiros 30 saldos. O cartão inclui todos no horizonte.'));
+      content.append(openSales);
+      const scheduled = el('details');
+      scheduled.className = 'investment-box';
+      scheduled.append(el('summary','Entregas recorrentes previstas'+(hasSchedule ? ' ('+recorrencias.quantidade+')' : '')));
+      if (hasSchedule) {
+        operationTable(scheduled,['Data prevista','Cliente','Produto','Valor estimado'],recorrencias.registros.map(item=>[
+          investmentDate(item.data),item.cliente,item.produto,money(item.valor)
+        ]));
+        if (recorrencias.quantidade>30) scheduled.append(el('p','Exibindo as primeiras 30 entregas. O cartão inclui todas no horizonte.'));
+      } else scheduled.append(el('p','A atualização de Rastreabilidade e Entregas libera a projeção de recorrências.'));
+      content.append(scheduled);
+    } catch (error) {
+      if (version===loadVersion && token===sequence) content.textContent = error.message;
+    }
+  };
+  horizon.onchange = () => {
+    revenueHorizon = horizon.value;
+    void load();
+  };
+  await load();
 }
 
 function paymentSections(data, mode, basis = 'pagamentos') {
@@ -4295,26 +4418,17 @@ function paymentSections(data, mode, basis = 'pagamentos') {
 async function paymentsView(view, version, initialBasis) {
   const filter = el('form');
   filter.className = 'company-month';
-  const basis = investmentField(filter,'Dados do relatório','base','select');
-  addOption(basis,'pagamentos','Pagamentos realizados');
-  addOption(basis,'despesas','Despesas por competência');
-  addOption(basis,'receitas','Receitas recebidas');
-  basis.value = initialBasis || paymentReportBasis;
+  const basis = initialBasis || 'pagamentos';
   const month = investmentField(filter,'Mês de referência','mes','month',financeMonth,true);
   month.max = today().slice(0,7);
   const origin = investmentField(filter,'Origem','origem','select');
   addOption(origin,'','Todas');
   for (const [key,label] of Object.entries(paymentSources)) addOption(origin,key,label);
-  const syncOrigin = () => {
-    origin.disabled = basis.value==='receitas';
-    origin.parentElement.hidden = origin.disabled;
-    for (const option of origin.options) {
-      option.disabled = basis.value==='despesas' && ['investimentos','comissoes'].includes(option.value);
-    }
-    if (origin.selectedOptions[0]?.disabled) origin.value = '';
-  };
-  basis.onchange = syncOrigin;
-  syncOrigin();
+  origin.disabled = basis==='receitas';
+  origin.parentElement.hidden = origin.disabled;
+  for (const option of origin.options) {
+    option.disabled = basis==='despesas' && ['investimentos','comissoes'].includes(option.value);
+  }
   const mode = investmentField(filter,'Visualização','modo','select');
   addOption(mode,'analitico','Relatório analítico');
   addOption(mode,'consolidado','Relatório consolidado');
@@ -4325,7 +4439,7 @@ async function paymentsView(view, version, initialBasis) {
   view.append(filter,area);
   let page = 0;
   let sequence = 0;
-  let selected = {month:month.value, origin:origin.value, mode:mode.value, basis:basis.value};
+  let selected = {month:month.value, origin:origin.value, mode:mode.value, basis};
   const load = async () => {
     const token = ++sequence;
     const current = selected;
@@ -4341,7 +4455,7 @@ async function paymentsView(view, version, initialBasis) {
     area.replaceChildren();
     if (response.error || !response.data) {
       area.append(el('p',response.error?.code === 'PGRST202'
-        ? 'Aplique a atualização de pagamentos no Supabase.' : response.error?.message || 'Não foi possível carregar os pagamentos.'));
+        ? 'Execute Reparar_Base_Financeira_Se_Necessario.sql no Supabase para liberar este relatório.' : response.error?.message || 'Não foi possível carregar os pagamentos.'));
       return;
     }
     const data = response.data;
@@ -4401,10 +4515,9 @@ async function paymentsView(view, version, initialBasis) {
   };
   filter.onsubmit = event => {
     event.preventDefault();
-    selected = {month:month.value,origin:origin.value,mode:mode.value,basis:basis.value};
+    selected = {month:month.value,origin:origin.value,mode:mode.value,basis};
     financeMonth = selected.month;
     paymentReportMode = selected.mode;
-    paymentReportBasis = selected.basis;
     page = 0;
     load();
   };
@@ -4514,13 +4627,12 @@ async function companyReports(view,version) {
     const button = el('button',label);
     button.onclick = () => {
       paymentReportMode = key;
-      paymentReportBasis = 'pagamentos';
       show('pagamentos');
     };
     paymentReports.append(button);
   }
   const receipts = el('button','Receitas por forma de pagamento');
-  receipts.onclick = () => show('receitas');
+  receipts.onclick = () => show('receitas_relatorio');
   paymentReports.append(receipts);
   view.append(paymentReports,form,output);
   let sequence = 0;

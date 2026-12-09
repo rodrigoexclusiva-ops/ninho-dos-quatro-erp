@@ -35,7 +35,7 @@ async function start() {
   const admin = profile.perfil === 'administrador';
   const modules = admin
     ? ['painel', 'dre', 'relatorios', 'configuracoes', 'simulador', ...Object.keys(defs).flatMap(key => key === 'racao' ? [key, 'fabrica_racao'] : key === 'recebimentos' ? ['receitas']
-      : key === 'estoque' ? [key,'rastreabilidade'] : key === 'vendas' ? [key,'entregas'] : [key])]
+      : key === 'lotes' ? [key,'frangos_corte'] : key === 'estoque' ? [key,'rastreabilidade'] : key === 'vendas' ? [key,'entregas'] : [key])]
     : access[profile.perfil] || [];
   const moduleLabels = {
     painel: 'Visão geral',
@@ -47,6 +47,7 @@ async function start() {
     entregas: 'Entregas e recorrências',
     configuracoes: 'Configurações administrativas',
     simulador: 'Simulador financeiro',
+    frangos_corte: 'Frangos de corte',
     fabrica_racao: 'Fábrica de ração'
   };
   $('nav').replaceChildren();
@@ -3367,6 +3368,214 @@ function viewClientDetails(row) {
   dialog.showModal();
 }
 
+const corteTipos = {
+  mortalidade:'Mortalidade', pesagem:'Pesagem', racao:'Consumo de ração', vacina:'Vacinação',
+  custo:'Custo do lote', saida:'Saída sem venda', venda:'Venda'
+};
+const corteFormas = {pix:'Pix',dinheiro:'Dinheiro',cartao:'Cartão',boleto:'Boleto',transferencia:'Transferência',outro:'Outro'};
+const corteNumero = value => Number(value).toLocaleString('pt-BR',{maximumFractionDigits:3});
+
+function corteSelect(form,label,name,options,prompt='Selecione') {
+  const select = operationInput(form,label,name,'select','',true);
+  addOption(select,'',prompt);
+  for (const [value,text] of options) addOption(select,value,text);
+  return select;
+}
+
+function corteDialog(title,label,action,newFields,refresh,build) {
+  const form = el('form');
+  form.className = 'formgrid';
+  build(form);
+  const dialog = operationDialog(title,form);
+  const chave = crypto.randomUUID();
+  operationForm(form,label,async fields => {
+    const payload = Object.fromEntries(Object.entries(fields).map(([key,value]) => [key,value.trim() || null]));
+    const result = await db.rpc('ninho_corte_registrar',{p_acao:action,p_dados:{...payload,...newFields,chave}});
+    if (result.error) throw result.error;
+    dialog.close();
+    refresh(action === 'lote' ? result.data : newFields.lote_id);
+  });
+}
+
+async function corteView(view,version) {
+  const controls = el('section');
+  const filter = el('div');
+  filter.className = 'formgrid';
+  const panel = el('section');
+  const notice = el('p','Carregando lotes…');
+  notice.setAttribute('role','status');
+  const select = corteSelect(filter,'Lote de corte','lote',[],'Selecione o lote');
+  select.required = false;
+  view.append(notice,controls,panel);
+  let request = 0;
+  let currentLot = '';
+  const hoje = new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date());
+  const load = async (id=currentLot,page=0) => {
+    const token = ++request;
+    notice.textContent = 'Carregando lotes…';
+    panel.setAttribute('aria-busy','true');
+    const {data,error} = await db.rpc('ninho_corte_painel',{p_lote:id || null,p_pagina:page});
+    if (version !== loadVersion || token !== request) return;
+    panel.removeAttribute('aria-busy');
+    if (error) {
+      notice.textContent = ['PGRST202','42883'].includes(error.code)
+        ? 'Execute Instalar_Frango_de_Corte.sql no Supabase para ativar o módulo.' : error.message;
+      return;
+    }
+
+    notice.textContent = '';
+    const {lotes,galpoes,clientes,movimentos} = data;
+    const lote = lotes.find(item => String(item.id) === String(id));
+    currentLot = lote?.id ?? '';
+    select.replaceChildren();
+    addOption(select,'','Selecione o lote');
+    for (const item of lotes) {
+      addOption(select,item.id,item.identificacao + ' · ' + item.galpao + (item.encerrado_em ? ' · Encerrado' : ''));
+    }
+    select.value = String(currentLot);
+    const create = el('button','Cadastrar lote');
+    create.disabled = !galpoes.length;
+    create.onclick = () => corteDialog('Novo lote de frangos de corte','Salvar lote','lote',{},load,form => {
+      operationInput(form,'Identificação do lote','identificacao','text','',true).maxLength = 100;
+      corteSelect(form,'Galpão','galpao_id',galpoes.map(g => [g.id,g.nome]));
+      operationInput(form,'Linhagem','linhagem','text');
+      operationInput(form,'Fornecedor / incubatório','fornecedor','text');
+      operationInput(form,'Data da entrada','data_entrada','date',hoje,true).max = hoje;
+      operationInput(form,'Data de nascimento','data_nascimento','date').max = hoje;
+      operationInput(form,'Saída prevista','saida_prevista','date');
+      operationNumber(form,'Aves alojadas','aves_iniciais');
+      operationNumber(form,'Custo por pintinho (R$)','custo_unitario','0.0001','',false).min = '0';
+      operationInput(form,'Observações','observacao','text');
+    });
+    controls.replaceChildren(create,filter);
+    if (!galpoes.length) controls.append(el('p','Cadastre ou ative um galpão para registrar o primeiro lote.'));
+    panel.replaceChildren();
+    if (!lote) {
+      panel.append(el('h3','Lotes de frangos de corte'));
+      operationTable(panel,['Lote','Galpão','Entrada','Saída prevista','Aves no lote','Situação'],
+        lotes.map(item => {
+          const open = el('button',item.identificacao);
+          open.onclick = () => load(item.id);
+          return [open,item.galpao,investmentDate(item.data_entrada),investmentDate(item.saida_prevista),
+            corteNumero(item.saldo),item.encerrado_em ? 'Encerrado' : 'Em andamento'];
+        }));
+      return;
+    }
+
+    const perdas = 100 * Number(lote.perdas) / Number(lote.aves_iniciais);
+    const resultado = Number(lote.vendas) - Number(lote.custos);
+    panel.append(el('h3',lote.identificacao + ' · ' + lote.galpao));
+    const dadosLote = [
+      ['Entrada',investmentDate(lote.data_entrada)],['Nascimento',investmentDate(lote.data_nascimento)],
+      ['Saída prevista',investmentDate(lote.saida_prevista)],['Linhagem',lote.linhagem],
+      ['Fornecedor',lote.fornecedor],['Situação',lote.encerrado_em ? 'Encerrado' : 'Em andamento'],
+      ['Observações',lote.observacao]
+    ];
+    const details = el('p',dadosLote.filter(([,value]) => value && value !== '—').map(([label,value]) => label + ' · ' + value).join(' | '));
+    panel.append(details,financialCards([
+      ['Aves alojadas',corteNumero(lote.aves_iniciais)],['Aves no lote',corteNumero(lote.saldo)],
+      ['Mortalidade acumulada',corteNumero(lote.perdas) + ' (' + perdas.toLocaleString('pt-BR',{maximumFractionDigits:2}) + '%)'],
+      ['Aves com saída',corteNumero(lote.saidas)],['Ração consumida',corteNumero(lote.racao) + ' kg'],
+      ['Peso médio' + (lote.data_pesagem ? ' em ' + investmentDate(lote.data_pesagem) : ''),lote.peso_medio == null ? '—' : corteNumero(lote.peso_medio) + ' kg'],
+      ['Vendas registradas',money(lote.vendas)],['Custos lançados',money(lote.custos)],
+      ['Resultado sobre os lançamentos',money(resultado),resultado < 0]
+    ]));
+    const lotId = {lote_id:lote.id};
+    const actions = el('div');
+    actions.className = 'table-actions';
+    if (!lote.encerrado_em) {
+      for (const [tipo,label] of Object.entries(corteTipos)) {
+        const button = el('button',label);
+        button.onclick = () => corteDialog(label,'Registrar','movimento',{...lotId,tipo},load,form => {
+          const date = operationInput(form,'Data','data','date',hoje,true);
+          date.min = lote.data_entrada;
+          date.max = hoje;
+          if (['mortalidade','saida','venda','pesagem','vacina'].includes(tipo)) {
+            operationNumber(form,({pesagem:'Aves da amostra',vacina:'Aves vacinadas',mortalidade:'Aves perdidas'})[tipo] || 'Quantidade de aves','aves');
+          }
+          if (tipo === 'pesagem') operationNumber(form,'Peso médio por ave (kg)','kg','0.001');
+          if (tipo === 'racao') {
+            operationInput(form,'Tipo ou identificação da ração','descricao','text','',true);
+            operationNumber(form,'Ração consumida (kg)','kg','0.001');
+            operationNumber(form,'Custo da ração consumida (R$)','valor','0.01','',false).min = '0';
+          }
+          if (tipo === 'vacina') operationInput(form,'Vacina e lote da vacina','descricao','text','',true);
+          if (tipo === 'mortalidade') operationInput(form,'Motivo ou ocorrência observada','descricao','text','',true);
+          if (tipo === 'custo') {
+            operationInput(form,'Descrição do custo','descricao','text','',true);
+            operationNumber(form,'Valor (R$)','valor','0.01');
+          }
+          if (tipo === 'saida') operationInput(form,'Destino das aves','descricao','text','',true);
+          if (['saida','venda'].includes(tipo)) {
+            const kg = operationNumber(form,'Peso total (kg)','kg','0.001','',false);
+            if (tipo === 'venda') {
+              corteSelect(form,'Cliente','cliente_id',clientes.map(c => [c.id,c.nome]));
+              const unit = corteSelect(form,'Cobrança','unidade',[['ave','Por ave'],['kg','Por kg']]);
+              const price = operationNumber(form,'Preço por ave ou kg (R$)','preco_unitario','0.0001');
+              const total = el('p','Total da venda: —');
+              total.setAttribute('aria-live','polite');
+              const updateTotal = () => {
+                kg.required = unit.value === 'kg';
+                const quantity = unit.value === 'kg' ? kg.value : form.elements.aves.value;
+                total.textContent = 'Total da venda: ' + (unit.value && Number(quantity) > 0 && Number(price.value) > 0
+                  ? money(Number(quantity) * Number(price.value)) : '—');
+              };
+              form.addEventListener('input',updateTotal);
+              unit.onchange = updateTotal;
+              form.append(total);
+              corteSelect(form,'Forma de pagamento','forma_pagamento',Object.entries(corteFormas));
+              operationInput(form,'Vencimento combinado','vencimento','date');
+              if (!clientes.length) form.append(el('p','Cadastre um cliente ativo para registrar a venda.'));
+            }
+          }
+          operationInput(form,'Observações','observacao','text');
+        });
+        actions.append(button);
+      }
+    }
+    const stage = lote.encerrado_em ? 'Reabrir lote' : 'Encerrar lote';
+    const stageButton = el('button',stage);
+    stageButton.disabled = !lote.encerrado_em && Number(lote.saldo) > 0;
+    stageButton.onclick = () => corteDialog(stage,'Confirmar',lote.encerrado_em ? 'reabrir' : 'encerrar',lotId,load,
+      form => form.append(el('p',lote.encerrado_em ? 'O lote voltará a aceitar lançamentos.' : 'O histórico ficará disponível para consulta.')));
+    actions.append(stageButton);
+    panel.append(actions);
+    if (stageButton.disabled) panel.append(el('p','Para encerrar o lote, registre a saída das aves restantes.'));
+    panel.append(el('h3','Histórico do lote'));
+    operationTable(panel,['Data','Movimento','Descrição / cliente','Aves','Peso / consumo','Valor','Pagamento combinado','Observações','Situação'],
+      movimentos.slice(0,25).map(item => {
+        const status = el('div');
+        if (item.cancelado_em) {
+          status.append(cancellationBadge(),el('p',item.motivo_cancelamento));
+        } else if (!lote.encerrado_em) {
+          const cancel = el('button','Cancelar');
+          cancel.onclick = () => corteDialog('Cancelar lançamento','Confirmar cancelamento','cancelar',{...lotId,movimento_id:item.id},load,
+            form => operationInput(form,'Motivo','motivo','text','',true));
+          status.append(cancel);
+        } else status.textContent = 'Registrado';
+        return [investmentDate(item.data),corteTipos[item.tipo],item.cliente || item.descricao,item.aves,
+          item.kg == null ? '—' : corteNumero(item.kg) + ' kg' + (item.tipo === 'pesagem' ? ' por ave' : ''),
+          ['venda','custo','racao'].includes(item.tipo) ? money(item.valor) : '—',
+          item.forma_pagamento ? corteFormas[item.forma_pagamento] + (item.vencimento ? ' · ' + investmentDate(item.vencimento) : '') : '—',
+          item.observacao,status];
+      }));
+    if (page > 0 || movimentos.length > 25) {
+      const pages = el('div');
+      pages.className = 'table-actions';
+      const previous = el('button','Anterior');
+      previous.disabled = page === 0;
+      previous.onclick = () => load(lote.id,page-1);
+      const next = el('button','Próxima');
+      next.disabled = movimentos.length <= 25;
+      next.onclick = () => load(lote.id,page+1);
+      pages.append(previous,next);
+      panel.append(pages);
+    }
+  };
+  select.onchange = () => load(select.value);
+  await load();
+}
+
 async function show(key, page = 0, teamResult) {
   if (key==='receitas') key = 'recebimentos';
   const activeKey = ['recebimentos','receitas_relatorio'].includes(key) ? 'receitas'
@@ -3376,7 +3585,7 @@ async function show(key, page = 0, teamResult) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.module === activeKey));
   msg('');
   const view = $('view');
-  const headings = {painel: 'Visão geral', dre: 'DRE gerencial', relatorios: 'Relatórios', pagamentos: 'Pagamentos', receitas: 'Receitas recebidas', rastreabilidade: 'Rastreabilidade de ovos', entregas: 'Entregas e recorrências', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
+  const headings = {frangos_corte: 'Frangos de corte', painel: 'Visão geral', dre: 'DRE gerencial', relatorios: 'Relatórios', pagamentos: 'Pagamentos', receitas: 'Receitas recebidas', rastreabilidade: 'Rastreabilidade de ovos', entregas: 'Entregas e recorrências', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
   const manager = profile.perfil === 'gerente';
   view.replaceChildren(el('h2',activeKey==='receitas' ? 'Receitas' : activeKey==='despesas' ? 'Despesas' : manager && key === 'vendas' ? 'Autorizações de desconto' : defs[key]?.[0] || headings[key]));
   if (key === 'configuracoes') return settings(view);
@@ -3399,6 +3608,7 @@ async function show(key, page = 0, teamResult) {
     }
     return;
   }
+  if (key === 'frangos_corte' && admin) return corteView(view,version);
   if (key === 'rastreabilidade' && admin) return flockTraceView(view,version);
   if (key === 'entregas' && admin) return deliveryAgenda(view,version);
   if (admin && ['pagamentos','despesas_relatorio','receitas_relatorio'].includes(key)) {

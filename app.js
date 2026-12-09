@@ -134,6 +134,11 @@ const personFields = new Set(['usuario_id', 'cliente_id', 'vendedor_id', 'descon
 const personRecords = new Set(['perfis', 'clientes', 'funcionarios']);
 
 function fieldLabel(key, name) {
+  if (key === 'comissoes') {
+    const commissionLabels = {data_venda:'Data da venda',percentual:'Comissão aplicada (%)',valor:'Comissão total',
+      valor_liberado:'Valor liberado',valor_pago:'Valor pago',data_pagamento:'Data do pagamento',status:'Situação'};
+    if (commissionLabels[name]) return commissionLabels[name];
+  }
   if (key === 'funcionarios') {
     const staffLabels = {tipo_vinculo:'Tipo de vínculo',data_admissao:'Admissão',email:'E-mail',
       salario:'Salário base (R$)',encargos:'Encargos (R$)',beneficios:'Benefícios (R$)',observacoes:'Observações'};
@@ -937,6 +942,118 @@ async function collectionFeedCost(row) {
   dialog.showModal();
 }
 
+const commissionStatuses = {prevista:'Prevista',liberada:'Liberada',paga:'Paga',cancelada:'Cancelada'};
+const commissionFilters = {mes:'',status:'',vendedor_id:''};
+
+function commissionRateForm(team) {
+  const section = el('section');
+  section.append(el('h3','Cadastrar percentual por vendedor'));
+  const sellers = team.filter(item=>item.ativo && item.perfil==='comercial');
+  if (!sellers.length) {
+    const addSeller = el('button','Abrir Equipe e comissões');
+    addSeller.onclick = () => show('perfis');
+    section.append(el('p','Cadastre um usuário com perfil Comercial para definir o percentual de comissão.'),addSeller);
+    return section;
+  }
+
+  const form = el('form');
+  form.className = 'grid';
+  const chooser = investmentField(form,'Vendedor','vendedor','select','',true);
+  addOption(chooser,'','Selecione o vendedor');
+  for (const item of sellers) addOption(chooser,item.id,item.nome);
+  const rate = investmentField(form,'Comissão sobre a venda (%)','percentual','number','',true);
+  rate.min = '0';
+  rate.max = '100';
+  rate.step = '0.01';
+  const save = el('button','Salvar percentual');
+  const status = el('p');
+  status.setAttribute('role','status');
+  status.className = 'price-note';
+  const selected = () => sellers.find(item=>String(item.id)===chooser.value);
+  chooser.onchange = () => {
+    const seller = selected();
+    rate.value = seller ? String(seller.comissao_percentual) : '';
+    rate.disabled = save.disabled = !seller;
+    status.textContent = '';
+  };
+  chooser.onchange();
+  form.append(save,status);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const seller = selected();
+    const value = rate.valueAsNumber;
+    if (!seller || save.disabled) return;
+    if (!Number.isFinite(value) || value<0 || value>100 || Math.round(value*100)/100!==value) {
+      status.textContent = 'Informe um percentual de 0 a 100, com até duas casas decimais.';
+      return;
+    }
+    chooser.disabled = rate.disabled = save.disabled = true;
+    status.textContent = '';
+    try {
+      const response = await db.from('perfis').update({comissao_percentual:value})
+        .eq('id',seller.id).eq('ativo',true).eq('perfil','comercial')
+        .eq('comissao_percentual',seller.comissao_percentual).select('comissao_percentual').maybeSingle();
+      if (response.error) throw new Error(response.error.message);
+      if (!response.data) throw new Error('O cadastro do vendedor mudou. Reabra a aba para conferir o percentual atual.');
+      seller.comissao_percentual = response.data.comissao_percentual;
+      status.textContent = 'Percentual salvo para '+seller.nome+'.';
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      chooser.disabled = rate.disabled = save.disabled = false;
+    }
+  };
+  section.append(form);
+  return section;
+}
+
+function commissionFilterForm(team, admin) {
+  const form = el('form');
+  form.className = 'grid client-filters';
+  const month = investmentField(form,'Mês da venda','mes','month',commissionFilters.mes);
+  month.max = today().slice(0,7);
+  const status = investmentField(form,'Situação','status','select');
+  addOption(status,'','Todas as situações');
+  for (const [value,label] of Object.entries(commissionStatuses)) addOption(status,value,label);
+  status.value = commissionFilters.status;
+  if (admin) {
+    const seller = investmentField(form,'Filtrar por vendedor','vendedor_id','select');
+    addOption(seller,'','Todos os vendedores');
+    for (const item of team) addOption(seller,item.id,item.nome+(item.ativo ? '' : ' · Inativo'));
+    seller.value = commissionFilters.vendedor_id;
+  }
+  const clear = el('button','Limpar filtros');
+  clear.type = 'button';
+  clear.onclick = () => {
+    Object.assign(commissionFilters,{mes:'',status:'',vendedor_id:''});
+    show('comissoes');
+  };
+  form.append(el('button','Filtrar'),clear);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    Object.assign(commissionFilters,{...values,vendedor_id:values.vendedor_id || ''});
+    show('comissoes');
+  };
+  return form;
+}
+
+function commissionSummary(rows) {
+  const sums = {prevista:0,liberada:0,paga:0};
+  for (const row of rows) {
+    if (row.status==='cancelada') continue;
+    const valor = Number(row.valor ?? 0), liberado = Number(row.valor_liberado ?? 0), pago = Number(row.valor_pago ?? 0);
+    sums.prevista += Math.max(0,valor-liberado);
+    sums.liberada += Math.max(0,liberado-pago);
+    sums.paga += pago;
+  }
+  return financialCards([
+    ['A liberar nesta página',money(sums.prevista)],
+    ['Disponível para pagar nesta página',money(sums.liberada)],
+    ['Pago nesta página',money(sums.paga)]
+  ]);
+}
+
 function commissionPayment(row) {
   const dialog = el('dialog');
   const form = el('form');
@@ -948,7 +1065,6 @@ function commissionPayment(row) {
   status.setAttribute('role', 'status');
   const fields = [
     ['valor', 'Valor pago (R$)', 'number'],
-    ['forma', 'Forma de pagamento', 'text'],
     ['observacao', 'Observação', 'text']
   ];
   for (const [name, text, type] of fields) {
@@ -966,6 +1082,7 @@ function commissionPayment(row) {
     label.append(input);
     form.append(label);
   }
+  salePaymentField(form,'forma','Forma de pagamento',null,true);
   const submit = el('button', 'Salvar pagamento');
   const cancel = el('button', 'Cancelar');
   cancel.type = 'button';
@@ -1001,6 +1118,8 @@ function commissionPayment(row) {
 }
 
 function recordColumns(key, row) {
+  if (key==='comissoes') return ['venda_id','data_venda','vendedor_id','percentual','valor','valor_liberado',
+    'valor_pago','status','data_pagamento'];
   return Object.keys(row).filter(column =>
     (column !== 'id' || !personRecords.has(key))
     && !['linha_estornavel', 'ovos_estornaveis', 'cancelado_por', 'chave_operacao', 'venda_relacionada', 'rastreio_obrigatorio', 'pedido_recorrente_id'].includes(column));
@@ -1014,6 +1133,11 @@ function personName(value, name) {
 
 function visibleValue(key, row, column, people) {
   const value = row[column];
+  if (key === 'comissoes') {
+    if (column==='status') return commissionStatuses[value] || '—';
+    if (column==='data_venda') return investmentDate(row.venda_comissao?.data);
+    if (column==='data_pagamento') return investmentDate(value);
+  }
   if (key === 'recebimentos' && column === 'venda_id' && value != null) {
     return receiptSaleLabel(row.venda_relacionada || {id:value});
   }
@@ -1060,7 +1184,9 @@ function tableFor(key, rows, actions, people = new Map()) {
     }
     for (const column of columns) {
       const value = visibleValue(key, row, column, people);
-      const display = ['linha', 'linha_movimentada'].includes(column) ? lineLabel(value)
+      const display = key==='comissoes' && ['valor','valor_liberado','valor_pago'].includes(column) && value!=null ? money(value)
+        : key==='comissoes' && column==='percentual' && value!=null ? Number(value).toLocaleString('pt-BR')+'%'
+        : ['linha', 'linha_movimentada'].includes(column) ? lineLabel(value)
         : value === null ? '' : typeof value === 'object' ? JSON.stringify(value)
         : typeof value === 'boolean' ? (value ? 'Sim' : 'Não') : String(value ?? '');
       const cancelled = ['status', 'situacao', 'ativo'].includes(column)
@@ -3199,11 +3325,24 @@ async function show(key, page = 0, teamResult) {
   view.append(placeholder);
 
   try {
+    const commissionMonth = key==='comissoes' ? commissionFilters.mes : '';
     const columns = key === 'recebimentos'
       ? '*,venda_relacionada:vendas!recebimentos_venda_id_fkey(id,data,valor_total,cliente:clientes!vendas_cliente_id_fkey(nome))'
-      : '*';
+      : key === 'comissoes' ? '*,venda_comissao:vendas!comissoes_venda_id_fkey'+(commissionMonth ? '!inner' : '')+'(data)' : '*';
     let data = db.from(key).select(columns).order('id', {ascending: false})
       .range(page * pageSize, (page + 1) * pageSize);
+    if (key==='comissoes') {
+      if (commissionFilters.status) data = data.eq('status',commissionFilters.status);
+      if (admin && commissionFilters.vendedor_id) data = data.eq('vendedor_id',commissionFilters.vendedor_id);
+      if (commissionMonth) {
+        const first = commissionMonth+'-01';
+        const next = new Date(first+'T12:00:00Z');
+        next.setUTCMonth(next.getUTCMonth()+1);
+        data = data.gte('venda_comissao.data',first).lt('venda_comissao.data',next.toISOString().slice(0,10));
+      }
+    }
+    const commissionsTeam = key==='comissoes' && admin ? db.from('perfis')
+      .select('id,nome,perfil,ativo,comissao_percentual').order('nome') : null;
     const clientSchema = key === 'clientes' ? db.from('clientes').select('tipo_pessoa').limit(0) : null;
     if (clientSchema) {
       if (clientFilters.nome) data = data.ilike('nome', '%' + clientFilters.nome + '%');
@@ -3217,8 +3356,8 @@ async function show(key, page = 0, teamResult) {
       ? db.from('ninho_plantel_atual').select('*').order('identificacao') : null;
     const expandedClientSchema = clientSchema && canRegister
       ? db.from('clientes').select(clientExtraFields.join(',')).limit(0) : null;
-    const [result, options, stockResult, plantelResult, clientSchemaResult, expandedClientResult] = await Promise.all([
-      data, canRegister ? referenceChoices(key) : {}, stock, plantel, clientSchema, expandedClientSchema
+    const [result, options, stockResult, plantelResult, clientSchemaResult, expandedClientResult, commissionTeam] = await Promise.all([
+      data, canRegister ? referenceChoices(key) : {}, stock, plantel, clientSchema, expandedClientSchema, commissionsTeam
     ]);
     if (version !== loadVersion) return;
     const failed = [result, stockResult, plantelResult].find(response => response?.error);
@@ -3275,6 +3414,13 @@ async function show(key, page = 0, teamResult) {
       if (key === 'clientes') view.append(el('p','A atualização do cadastro de clientes ainda precisa ser aplicada no Supabase.'));
       view.append(key === 'racao' ? readyFeedPurchase(options) : key === 'recebimentos' ? receiptRegistration(options) : registerForm(key, options));
     }
+    if (key==='comissoes') {
+      const team = commissionTeam?.data ?? [];
+      if (admin) view.append(commissionTeam?.error ? el('p','Não foi possível consultar os vendedores: '+commissionTeam.error.message)
+        : commissionRateForm(team));
+      view.append(el('p','O ERP calcula a comissão na aprovação da venda de um usuário Comercial e libera o valor proporcionalmente aos recebimentos confirmados. Alterações no percentual valem para novas aprovações.'),
+        el('h3','Consultar comissões'),commissionFilterForm(team,admin),commissionSummary(rows));
+    }
     if (rows.length) {
       view.append(tableFor(key, rows, detailedClients || (key === 'vendas' && (manager || profile.perfil === 'comercial')) ||
         (admin && (editableRecords.has(key) || reversibleModules.has(key))),
@@ -3282,7 +3428,8 @@ async function show(key, page = 0, teamResult) {
       const exportButton = el('button', 'Exportar página CSV');
       exportButton.onclick = () => exportRows(key, rows, people);
       view.append(exportButton);
-    } else view.append(el('p', 'Nenhum registro.'));
+    } else view.append(el('p',key==='comissoes' ?
+      'Nenhuma comissão encontrada. Confira o vendedor da venda e se ela já foi aprovada.' : 'Nenhum registro.'));
     if (admin && reversibleModules.has(key)) view.append(reversalHistory(key));
     if (page > 0 || result.data.length > pageSize) {
       const previous = el('button', 'Anterior');

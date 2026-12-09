@@ -3430,6 +3430,27 @@ function corteCadastro(form,galpoes,lote) {
   operationInput(form,'Observações','observacao','text',data.observacao ?? '');
 }
 
+function corteCamposVenda(form, clientes) {
+  const kg = operationNumber(form,'Peso total (kg)','kg','0.001','',false);
+  corteSelect(form,'Cliente','cliente_id',clientes.map(c => [c.id,c.nome]));
+  const unit = corteSelect(form,'Cobrança','unidade',[['ave','Por ave'],['kg','Por kg']]);
+  const price = operationNumber(form,'Preço por ave ou kg (R$)','preco_unitario','0.0001');
+  corteSelect(form,'Forma de pagamento','forma_pagamento',Object.entries(corteFormas));
+  operationInput(form,'Vencimento combinado','vencimento','date');
+  const total = el('p','Total da venda: —');
+  total.setAttribute('aria-live','polite');
+  const updateTotal = () => {
+    kg.required = unit.value === 'kg';
+    const quantity = unit.value === 'kg' ? kg.value : form.elements.aves.value;
+    total.textContent = 'Total da venda: ' + (unit.value && Number(quantity) > 0 && Number(price.value) > 0
+      ? money(Number(quantity) * Number(price.value)) : '—');
+  };
+  form.addEventListener('input',updateTotal);
+  unit.onchange = updateTotal;
+  form.append(total);
+  if (!clientes.length) form.append(el('p','Cadastre um cliente ativo para registrar a venda.'));
+}
+
 async function corteView(view,version) {
   const controls = el('section');
   const filter = el('div');
@@ -3536,28 +3557,8 @@ async function corteView(view,version) {
             operationNumber(form,'Valor (R$)','valor','0.01');
           }
           if (tipo === 'saida') operationInput(form,'Destino das aves','descricao','text','',true);
-          if (['saida','venda'].includes(tipo)) {
-            const kg = operationNumber(form,'Peso total (kg)','kg','0.001','',false);
-            if (tipo === 'venda') {
-              corteSelect(form,'Cliente','cliente_id',clientes.map(c => [c.id,c.nome]));
-              const unit = corteSelect(form,'Cobrança','unidade',[['ave','Por ave'],['kg','Por kg']]);
-              const price = operationNumber(form,'Preço por ave ou kg (R$)','preco_unitario','0.0001');
-              const total = el('p','Total da venda: —');
-              total.setAttribute('aria-live','polite');
-              const updateTotal = () => {
-                kg.required = unit.value === 'kg';
-                const quantity = unit.value === 'kg' ? kg.value : form.elements.aves.value;
-                total.textContent = 'Total da venda: ' + (unit.value && Number(quantity) > 0 && Number(price.value) > 0
-                  ? money(Number(quantity) * Number(price.value)) : '—');
-              };
-              form.addEventListener('input',updateTotal);
-              unit.onchange = updateTotal;
-              form.append(total);
-              corteSelect(form,'Forma de pagamento','forma_pagamento',Object.entries(corteFormas));
-              operationInput(form,'Vencimento combinado','vencimento','date');
-              if (!clientes.length) form.append(el('p','Cadastre um cliente ativo para registrar a venda.'));
-            }
-          }
+          if (tipo === 'saida') operationNumber(form,'Peso total (kg)','kg','0.001','',false);
+          if (tipo === 'venda') corteCamposVenda(form,clientes);
           operationInput(form,'Observações','observacao','text');
         });
         actions.append(button);
@@ -3929,10 +3930,115 @@ async function codornaView(view,version) {
   await load();
 }
 
+const vendasAtividades = {
+  vendas_corte: {titulo:'Frango de corte', painel:'ninho_corte_painel', registrar:'ninho_corte_registrar', acao:'movimento', cadastro:'frangos_corte'},
+  vendas_codorna: {titulo:'Ovos de codorna', painel:'ninho_codorna_painel', registrar:'ninho_codorna_registrar', acao:'registro', cadastro:'codornas'}
+};
+
+function vendasAtividadesMenu(active) {
+  const menu = el('div');
+  menu.className = 'factory-navigation';
+  menu.setAttribute('aria-label','Tipo de venda');
+  for (const [key,label] of [['vendas','Ovos de galinha'],...Object.entries(vendasAtividades).map(([key,item]) => [key,item.titulo])]) {
+    const button = el('button',label);
+    button.setAttribute('aria-pressed',String(key === active));
+    button.onclick = () => show(key);
+    menu.append(button);
+  }
+  return menu;
+}
+
+async function vendaAtividadeView(view,key,version) {
+  const config = vendasAtividades[key];
+  const corte = key === 'vendas_corte';
+  const section = el('section');
+  const feedback = el('p');
+  feedback.setAttribute('role','status');
+  view.append(el('h3','Nova venda de '+config.titulo.toLowerCase()),feedback,section);
+
+  const load = async (selecionado='',confirmada=false) => {
+    if (version !== loadVersion) return;
+    const loading = el('p','Consultando o saldo dos lotes…');
+    section.replaceChildren(loading);
+    if (confirmada) feedback.textContent = 'Venda registrada. Atualizando o saldo do lote.';
+    const result = await db.rpc(config.painel,{p_lote:null,p_pagina:0});
+    if (version !== loadVersion) return;
+    if (result.error) {
+      loading.textContent = ['42883','PGRST202'].includes(result.error.code)
+        ? 'Execute Instalar_Lotes_e_Rebanho.sql no Supabase para liberar esta opção de venda.' : result.error.message;
+      return;
+    }
+    section.replaceChildren();
+    if (confirmada) feedback.textContent = 'Venda registrada. Saldo do lote atualizado.';
+    const {clientes,lotes} = result.data;
+    const disponiveis = lotes.filter(lote => corte ? !lote.encerrado_em && Number(lote.saldo) > 0 : Number(lote.estoque) > 0);
+    const unit = corte ? ' aves' : ' ovos';
+    const manage = el('button',corte ? 'Abrir lotes de frangos de corte' : 'Abrir lotes de codornas');
+    manage.onclick = () => show(config.cadastro);
+    if (!clientes.length || !disponiveis.length) {
+      if (!clientes.length) section.append(el('p','Cadastre um cliente ativo para registrar a venda.'));
+      if (!disponiveis.length) section.append(el('p',corte
+        ? 'Cadastre um lote ativo com aves disponíveis.'
+        : 'Registre a coleta de ovos em um lote de codornas para liberar a venda.'));
+      section.append(manage);
+      return;
+    }
+
+    const form = el('form');
+    form.className = 'grid';
+    const lotesPorId = new Map(disponiveis.map(lote => [String(lote.id),lote]));
+    const select = corteSelect(form,'Lote de origem','lote_id',disponiveis.map(lote => [
+      lote.id,lote.identificacao+' · '+corteNumero(corte ? lote.saldo : lote.estoque)+unit
+    ]));
+    if (lotesPorId.has(String(selecionado))) select.value = String(selecionado);
+    else if (disponiveis.length === 1) select.value = String(disponiveis[0].id);
+    const saldo = el('p');
+    saldo.setAttribute('aria-live','polite');
+    form.append(saldo);
+    if (corte) {
+      const date = operationInput(form,'Data da venda','data','date',today(),true);
+      date.max = today();
+      operationNumber(form,'Quantidade de aves','aves');
+      corteCamposVenda(form,clientes);
+      operationInput(form,'Observações','observacao','text');
+    } else {
+      codornaRegistro(form,{entrada:''},'venda',clientes);
+    }
+    const atualizarLote = () => {
+      const lote = lotesPorId.get(select.value);
+      saldo.textContent = lote ? 'Saldo disponível: '+corteNumero(corte ? lote.saldo : lote.estoque)+unit : '';
+      form.elements.data.min = lote ? (corte ? lote.data_entrada : lote.entrada) : '';
+      if (corte) form.elements.aves.max = lote?.saldo ?? '';
+    };
+    select.onchange = atualizarLote;
+    atualizarLote();
+
+    let ultimaTentativa;
+    operationForm(form,'Registrar venda',async fields => {
+      const lote = lotesPorId.get(fields.lote_id);
+      if (!lote) throw new Error('Selecione o lote de origem.');
+      if (!corte && Number(fields.embalagens)*Number(fields.ovos_embalagem) > Number(lote.estoque)) {
+        throw new Error('A quantidade de ovos supera o saldo do lote.');
+      }
+      feedback.textContent = '';
+      const payload = Object.fromEntries(Object.entries(fields).map(([name,value]) => [name,value.trim() || null]));
+      const assinatura = JSON.stringify(payload);
+      if (ultimaTentativa?.assinatura !== assinatura) ultimaTentativa = {assinatura,chave:crypto.randomUUID()};
+      const saved = await db.rpc(config.registrar,{p_acao:config.acao,p_dados:{...payload,tipo:'venda',chave:ultimaTentativa.chave}});
+      if (saved.error) throw saved.error;
+      await load(lote.id,true);
+    });
+    section.append(form,manage);
+  };
+
+  await load();
+}
+
 async function show(key, page = 0, teamResult) {
   if (key==='receitas') key = 'recebimentos';
   const activityLote = ['lotes','frangos_corte','vacas_leiteiras','codornas'].includes(key);
-  const activeKey = activityLote ? 'lotes' : ['recebimentos','receitas_relatorio'].includes(key) ? 'receitas'
+  const activityVenda = Object.hasOwn(vendasAtividades,key);
+  const activeKey = activityLote ? 'lotes' : activityVenda ? 'vendas' : ['recebimentos','receitas_relatorio'].includes(key) ? 'receitas'
     : ['pagamentos','despesas_relatorio'].includes(key) ? 'despesas' : key;
   selectedModule = key;
   const version = ++loadVersion;
@@ -3941,7 +4047,7 @@ async function show(key, page = 0, teamResult) {
   const view = $('view');
   const headings = {painel: 'Visão geral', dre: 'DRE gerencial', relatorios: 'Relatórios', pagamentos: 'Pagamentos', receitas: 'Receitas recebidas', rastreabilidade: 'Rastreabilidade de ovos', entregas: 'Entregas e recorrências', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
   const manager = profile.perfil === 'gerente';
-  view.replaceChildren(el('h2',activeKey==='receitas' ? 'Receitas' : activeKey==='despesas' ? 'Despesas' : manager && key === 'vendas' ? 'Autorizações de desconto' : defs[key]?.[0] || headings[key]));
+  view.replaceChildren(el('h2',activeKey==='receitas' ? 'Receitas' : activeKey==='despesas' ? 'Despesas' : manager && key === 'vendas' ? 'Autorizações de desconto' : activityVenda ? 'Vendas' : defs[key]?.[0] || headings[key]));
   if (key === 'configuracoes') return settings(view);
   if (key === 'simulador') return simulator(view);
   if (key === 'relatorios') {
@@ -3954,6 +4060,8 @@ async function show(key, page = 0, teamResult) {
   }
   const admin = profile.perfil === 'administrador';
   if (!admin && !(access[profile.perfil] || []).includes(key)) return;
+  if (admin && (key === 'vendas' || activityVenda)) view.append(vendasAtividadesMenu(key));
+  if (activityVenda) return vendaAtividadeView(view,key,version);
   if (activityLote) view.append(lotesNavigation(key,admin));
   if (key === 'vacas_leiteiras') return leiteView(view,version);
   if (key === 'codornas') return codornaView(view,version);

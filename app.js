@@ -1,5 +1,6 @@
 import {createClient} from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 import {supabaseConfig} from './config.js';
+import {renderPilotHelp} from './ajuda.js';
 const {url, publishableKey} = supabaseConfig;
 const openingUrl = new URL(window.location.href);
 const db = url && publishableKey ? createClient(url, publishableKey) : null;
@@ -40,6 +41,7 @@ async function start() {
       : key === 'estoque' ? [key,'rastreabilidade'] : key === 'vendas' ? [key,'entregas'] : [key])]
     : access[profile.perfil] || [];
   const moduleLabels = {
+    ajuda: 'Ajuda',
     painel: 'Visão geral',
     dre: 'DRE',
     relatorios: 'Relatórios',
@@ -52,7 +54,7 @@ async function start() {
     fabrica_racao: 'Fábrica de ração'
   };
   $('nav').replaceChildren();
-  for (const key of modules) {
+  for (const key of ['ajuda', ...modules]) {
     const label = profile.perfil === 'gerente' && key === 'vendas'
       ? 'Autorizações de desconto' : defs[key]?.[0] || moduleLabels[key];
     const button = el('button', label);
@@ -4045,9 +4047,10 @@ async function show(key, page = 0, teamResult) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.module === activeKey));
   msg('');
   const view = $('view');
-  const headings = {painel: 'Visão geral', dre: 'DRE gerencial', relatorios: 'Relatórios', pagamentos: 'Pagamentos', receitas: 'Receitas recebidas', rastreabilidade: 'Rastreabilidade de ovos', entregas: 'Entregas e recorrências', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
+  const headings = {ajuda: 'Ajuda', painel: 'Visão geral', dre: 'DRE gerencial', relatorios: 'Relatórios', pagamentos: 'Pagamentos', receitas: 'Receitas recebidas', rastreabilidade: 'Rastreabilidade de ovos', entregas: 'Entregas e recorrências', simulador: 'Simulador financeiro', configuracoes: 'Configurações administrativas', fabrica_racao: 'Fábrica de ração'};
   const manager = profile.perfil === 'gerente';
   view.replaceChildren(el('h2',activeKey==='receitas' ? 'Receitas' : activeKey==='despesas' ? 'Despesas' : manager && key === 'vendas' ? 'Autorizações de desconto' : activityVenda ? 'Vendas' : defs[key]?.[0] || headings[key]));
+  if (key === 'ajuda') return renderPilotHelp(view);
   if (key === 'configuracoes') return settings(view);
   if (key === 'simulador') return simulator(view);
   if (key === 'relatorios') {

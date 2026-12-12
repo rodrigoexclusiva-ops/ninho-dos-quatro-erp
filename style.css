@@ -200,3 +200,50 @@ dialog dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .finance-forecast .investment-box { background: white; }
 .finance-row-actions { margin: 4px; }
 .finance-row-actions summary { cursor: pointer; color: var(--green); }
+
+@media screen and (max-width: 760px) {
+  #login {
+    margin: 5vh auto;
+    padding: clamp(16px, 5vw, 28px);
+  }
+
+  #nav {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 6px;
+    overscroll-behavior-inline: contain;
+  }
+
+  #nav button {
+    flex: 0 0 auto;
+  }
+
+  button, input:not([type="checkbox"]):not([type="radio"]), select {
+    min-height: 44px;
+  }
+
+  #view form.grid,
+  #view fieldset {
+    min-inline-size: 0;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+  }
+
+  #view form.grid > *,
+  #view fieldset > * {
+    min-inline-size: 0;
+  }
+
+  #view .scroll {
+    max-inline-size: 100%;
+    overscroll-behavior-inline: contain;
+  }
+
+  #view td, #view th {
+    padding: 9px 10px;
+  }
+
+  dialog {
+    padding: 16px;
+  }
+}
